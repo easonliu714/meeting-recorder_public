@@ -285,7 +285,9 @@ class _LabDLongPanelState extends State<LabDLongPanel> with WidgetsBindingObserv
         ?(observations.last['state']=='BOUNDED_OBSERVATION_NOT_GAP_FREE'
           ?'ENDPOINT_BOUNDED_NOT_GAP_FREE':'ENDPOINT_OBSERVED_NOT_VERIFIED')
         :'ENDPOINT_NOT_VERIFIED';
-      widget.debug.record('LAB_D_LONG_READBACK_OK',{
+      // Persist only the already validated, allowlisted diagnostic summary.
+      await widget.debug.recordDReadback({
+        'readback_status':status,
         'parts':lines.length,'frames':last,'tail_bytes_uncommitted':tail,
         'pts_state':pts,'pts_count':count,'cross_hour_hardware_observed':cross,
         'pts_receipt_version':observations.isEmpty?0:observations.first['version'],
@@ -305,6 +307,7 @@ class _LabDLongPanelState extends State<LabDLongPanel> with WidgetsBindingObserv
         '封存末端 PTS：$endpointState。'
         '本機封存證據清冊：$manifest。非跨程序來源認證。'
         '已提交 Part 持久化檢查點：$prefixState；符合 $prefixMatched 段；缺少 $prefixMissing 段。'
+        '診斷讀回摘要：已儲存；匯出歷史證據不代表重新核對。'
         '60 分鐘兩側硬體取樣：'+(cross?'已觀察':'未證實')+'。'
         +lines.join('；')
         +'。PTS 同時基取樣證據：'

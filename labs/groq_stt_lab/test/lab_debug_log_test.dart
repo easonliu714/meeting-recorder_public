@@ -1,9 +1,64 @@
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:groq_stt_lab/lab_debug_log.dart';
 
+Map<String,Object?> _readback()=> {
+  'parts':1,'frames':640000,'tail_bytes_uncommitted':0,
+  'pts_count':3,'pts_receipt_version':2,'pts_bounded_pair_frames':639682,
+  'pts_unknown_frames':318,'pts_outside_committed_samples':0,
+  'pts_committed_boundaries':0,'prefix_matched':1,'prefix_missing':0,
+  'readback_status':'completed','pts_state':'HARDWARE_PTS_OBSERVED_NOT_GAP_FREE',
+  'pts_provenance':'LOCAL_SESSION_RECORDER_BOUND_NOT_ATTESTED',
+  'pts_endpoint_state':'ENDPOINT_BOUNDED_NOT_GAP_FREE',
+  'manifest_state':'LOCAL_MANIFEST_MATCH_NOT_ATTESTED',
+  'prefix_state':'LOCAL_PREFIX_MATCH_NOT_ATTESTED','pts_continuity':'NOT_VERIFIED',
+  'cross_hour_hardware_observed':false,
+};
+
 void main() {
+  test('Gate D history persists across journal instances without fresh proof', () async {
+    final dir=await Directory.systemTemp.createTemp('lab_d_log_test_');
+    addTearDown(()=>dir.delete(recursive:true));
+    final writer=LabDebugJournal(supportDirectory:() async=>dir);
+    expect(await writer.exportSnapshot(),contains('ABSENT_NOT_VERIFIED'));
+    await writer.recordDReadback(_readback());
+    final reopened=LabDebugJournal(supportDirectory:() async=>dir);
+    final text=await reopened.exportSnapshot();
+    expect(text,contains('gate_d_readback_history=HISTORICAL_NOT_REVALIDATED'));
+    expect(text,contains('LAB_D_LONG_HISTORICAL_READBACK'));
+    expect(text,contains('prefix_matched=1'));
+    expect(text,contains('pts_unknown_frames=318'));
+    expect(text,isNot(contains('LAB_D_LONG_READBACK_OK')));
+    expect(text,await reopened.exportSnapshot());
+    final saved=File('${dir.path}/gate_d_readback_v1.json');
+    final bytes=await saved.readAsBytes();
+    await expectLater(writer.recordDReadback({..._readback(),'session':'private-id'}),throwsStateError);
+    await expectLater(writer.recordDReadback({..._readback(),'pts_state':'secret-token'}),throwsStateError);
+    await expectLater(writer.recordDReadback({..._readback(),'prefix_missing':1}),throwsStateError);
+    expect(await saved.readAsBytes(),bytes);
+    expect(await reopened.exportSnapshot(),text);
+    await saved.writeAsString('{"session":"private-id","sha":"private-hash"}');
+    final bad=await reopened.exportSnapshot();
+    expect(bad,contains('gate_d_readback_history=HOLD_NOT_VERIFIED'));
+    expect(bad,isNot(contains('private-id')));
+    expect(bad,isNot(contains('private-hash')));
+    expect(bad,isNot(contains('LAB_D_LONG_HISTORICAL_READBACK')));
+  });
+
+  test('Gate D failed storage cannot report a newly saved readback',() async {
+    final dir=await Directory.systemTemp.createTemp('lab_d_log_fail_');
+    addTearDown(()=>dir.delete(recursive:true));
+    final bad=File('${dir.path}/not_a_directory');
+    await bad.writeAsString('keep');
+    final journal=LabDebugJournal(supportDirectory:() async=>Directory(bad.path));
+    await expectLater(journal.recordDReadback(_readback()),throwsA(isA<FileSystemException>()));
+    expect(journal.snapshot(),isNot(contains('LAB_D_LONG_READBACK_OK')));
+    expect(await bad.readAsString(),'keep');
+  });
+
   test('exported filename is derived from actual APK identity', () {
-    expect(LabBuildInfo.exportNameStem, 'groq_lab_v0_4_41_build46');
+    expect(LabBuildInfo.exportNameStem, 'groq_lab_v0_4_42_build47');
   });
 
   test('exported diagnostic is versioned, bounded and never includes paths', () {
@@ -13,9 +68,9 @@ void main() {
     journal.record('SOURCE_PROBE_HOLD',
         {'code': 'LAB_AUDIO_UNSUPPORTED_CODEC', 'token': 'Bearer secret'});
     final text = journal.snapshot();
-    expect(text, contains('build_version=0.4.41+46'));
+    expect(text, contains('build_version=0.4.42+47'));
     expect(text, contains('source_commit='));
-    expect(text, contains('app_id=com.example.meeting_recorder.public_lab_v46.groq_stt_lab'));
+    expect(text, contains('app_id=com.example.meeting_recorder.public_lab_v47.groq_stt_lab'));
     expect(text, contains('SOURCE_PROBE_OK'));
     expect(text, contains('code=LAB_AUDIO_UNSUPPORTED_CODEC'));
     expect(text, contains('path=REDACTED'));
