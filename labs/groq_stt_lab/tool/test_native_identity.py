@@ -76,6 +76,15 @@ class LauncherIdentityTests(unittest.TestCase):
         ):
             assert_launcher_identity(self.android)
 
+    def test_gate_d_capture_stale_package_fails_closed(self):
+        native = self.android / "app/src/main/kotlin" / Path(*EXPECTED_PACKAGE.split("."))
+        capture = native / "LabDLongCapture.kt"
+        capture.write_text(f"package {EXPECTED_PACKAGE}\ninternal object LabDLongCapture {{}}\n", encoding="utf-8")
+        assert_launcher_identity(self.android)
+        capture.write_text("package com.example.meeting_recorder.public_lab_v46.groq_stt_lab\ninternal object LabDLongCapture {}\n", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "LAB_NATIVE_PACKAGE_MISMATCH_LABDLONGCAPTURE"):
+            assert_launcher_identity(self.android)
+
     def test_wrong_android_manifest_launch_activity_fails_closed(self):
         manifest = self.android / "app/src/main/AndroidManifest.xml"
         manifest.write_text(manifest.read_text().replace(

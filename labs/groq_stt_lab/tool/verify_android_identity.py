@@ -70,6 +70,13 @@ def assert_launcher_identity(android_root: Path, package: str = EXPECTED_PACKAGE
         ):
             raise ValueError("LAB_LAUNCHER_FLUTTER_ACTIVITY_MISSING")
 
+    # Check every generated Kotlin source, including Gate D capture.
+    for native in sorted(location.rglob("*.kt")):
+        packages = re.findall(r"^\s*package\s+([A-Za-z_][\w.]*)\s*$",
+                              native.read_text(encoding="utf-8"), flags=re.MULTILINE)
+        if packages != [package]:
+            raise ValueError("LAB_NATIVE_PACKAGE_MISMATCH_" + native.stem.upper())
+
     print(f"PASS LAB_ANDROID_LAUNCHER_CLASS_PACKAGE={package}")
 
 
