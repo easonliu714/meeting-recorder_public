@@ -125,6 +125,8 @@ class DLongContracts(unittest.TestCase):
             self.assertIn(token,proof)
         self.assertIn("inspectTail(parts.size,PART_LIMIT,proof?.finished==true)",CAPTURE)
         self.assertIn("未提交尾段唯讀證據",UI)
+        for token in ('Future<void> _recover()', 'recordDReadback({', 'final tailLine='):
+            self.assertEqual(UI.count(token),1)
         self.assertIn("'tail_state':tailState",UI)
         self.assertIn("'tail_wav_bytes':tailWav",UI)
         payload=UI.split("recordDReadback({",1)[1].split("});",1)[0]
