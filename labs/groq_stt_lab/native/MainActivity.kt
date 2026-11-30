@@ -1,4 +1,4 @@
-package com.example.meeting_recorder.public_lab_v48.groq_stt_lab
+package com.example.meeting_recorder.public_lab_v49.groq_stt_lab
 
 import android.Manifest
 import android.media.MediaPlayer
@@ -76,6 +76,64 @@ class MainActivity : FlutterActivity() {
             if(call.method=="labDLongPreviewStop") {
                 sealedPreviewStop.set(true)
                 result.success(null)
+                return@setMethodCallHandler
+            }
+            if(call.method=="labDLongBoundaryPreview") {
+                val session=call.argument<String>("session")
+                val index=call.argument<Int>("index")
+                val left=call.argument<String>("leftSha")
+                val right=call.argument<String>("rightSha")
+                if(session==null||index==null||left==null||right==null||!probeForeground||
+                    LabBackgroundRecorderService.isActive()||probeRunning.get()||multiRunning.get()||
+                    !sealedPreviewRunning.compareAndSet(false,true)){
+                    result.error("LAB_D_LONG_PLAYBACK_BUSY_HOLD","Local playback held",null)
+                    return@setMethodCallHandler
+                }
+                sealedPreviewStop.set(false)
+                audioWorker.execute {
+                    try {
+                        val clip=LabDLongCapture.boundaryClip(applicationContext,session,index,left,right)
+                        check(!sealedPreviewStop.get()&&!LabBackgroundRecorderService.isActive()){
+                            "LAB_D_LONG_PLAYBACK_CANCELLED_HOLD"
+                        }
+                        val track=android.media.AudioTrack.Builder()
+                            .setAudioAttributes(android.media.AudioAttributes.Builder()
+                                .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                                .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH).build())
+                            .setAudioFormat(android.media.AudioFormat.Builder()
+                                .setEncoding(android.media.AudioFormat.ENCODING_PCM_16BIT)
+                                .setSampleRate(16000)
+                                .setChannelMask(android.media.AudioFormat.CHANNEL_OUT_MONO).build())
+                            .setBufferSizeInBytes(clip.pcm.size)
+                            .setTransferMode(android.media.AudioTrack.MODE_STATIC).build()
+                        try {
+                            check(track.write(clip.pcm,0,clip.pcm.size)==clip.pcm.size){
+                                "LAB_D_LONG_BOUNDARY_PLAYBACK_HOLD"
+                            }
+                            check(!sealedPreviewStop.get()&&!LabBackgroundRecorderService.isActive()){
+                                "LAB_D_LONG_PLAYBACK_CANCELLED_HOLD"
+                            }
+                            val total=clip.leftFrames+clip.rightFrames
+                            track.play()
+                            val start=SystemClock.elapsedRealtime()
+                            while(!sealedPreviewStop.get()&&track.playbackHeadPosition<total&&
+                                SystemClock.elapsedRealtime()-start<12000L)Thread.sleep(20)
+                            val rendered=track.playbackHeadPosition
+                            val stopped=sealedPreviewStop.get()
+                            check(rendered in 0..total&&(stopped||rendered==total)){
+                                "LAB_D_LONG_BOUNDARY_PLAYBACK_HOLD"
+                            }
+                            runOnUiThread {result.success(mapOf("index" to index,
+                                "boundary" to clip.boundary,"leftFrames" to clip.leftFrames,
+                                "rightFrames" to clip.rightFrames,"renderedFrames" to rendered,
+                                "stopped" to stopped))}
+                        }finally{track.release()}
+                    }catch(e:Exception){
+                        val code=e.message?.takeIf{Regex("^LAB_[A-Z0-9_]{2,55}_HOLD$").matches(it)}
+                            ?:"LAB_D_LONG_BOUNDARY_PLAYBACK_HOLD"
+                        runOnUiThread{result.error(code,"Local playback held",null)}
+                    }finally{sealedPreviewRunning.set(false)}
+                }
                 return@setMethodCallHandler
             }
             if(call.method=="labDLongPreview") {

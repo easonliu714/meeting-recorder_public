@@ -1,4 +1,4 @@
-package com.example.meeting_recorder.public_lab_v48.groq_stt_lab
+package com.example.meeting_recorder.public_lab_v49.groq_stt_lab
 
 import java.io.File
 import java.io.FileOutputStream
@@ -168,6 +168,36 @@ internal class LabMultiPartProof(private val folder: File, private val session: 
         },"index" to if(raw==null)0 else committedCount+1,
             "rawBytes" to rawBytes,"rawSha256" to rawSha,
             "wavBytes" to wavBytes,"wavSha256" to wavSha)
+    }
+
+    /** Exact bounded PCM window across two adjacent committed WAVs.
+     * No seek approximation, silence insertion, crossfade, or disk output.
+     * Local playback of this window cannot attest the original acoustic capture.
+     */
+    data class BoundaryClip(val pcm:ByteArray,val leftFrames:Int,val rightFrames:Int,val boundary:Long)
+    fun boundaryClip(index:Int,leftSha:String,rightSha:String):BoundaryClip {
+        check(index in 1..2){"LAB_D_LONG_BOUNDARY_PLAYBACK_HOLD"}
+        val receipts=recoverSnapshot().receipts
+        val left=receipts.getOrNull(index-1)?:error("LAB_D_LONG_UNCOMMITTED_PLAYBACK_HOLD")
+        val right=receipts.getOrNull(index)?:error("LAB_D_LONG_UNCOMMITTED_PLAYBACK_HOLD")
+        check(left.index==index && right.index==index+1 && left.end==right.start &&
+            left.sha==leftSha && right.sha==rightSha){"LAB_D_LONG_PLAYBACK_SHA_HOLD"}
+        verifyRaw(left);verifyRaw(right)
+        val a=minOf(80000L,left.end-left.start).toInt()
+        val b=minOf(80000L,right.end-right.start).toInt()
+        check(a>0&&b>0){"LAB_D_LONG_BOUNDARY_PLAYBACK_HOLD"}
+        val bytes=ByteArray((a+b)*2)
+        fun read(r:Receipt,offset:Long,count:Int,dest:Int) {
+            val wav=file(stem(r.index)+".wav")
+            check(regular(wav)&&wav.length()==r.bytes){"LAB_D_LONG_BOUNDARY_PLAYBACK_HOLD"}
+            java.io.RandomAccessFile(wav,"r").use { input ->
+                input.seek(44L+offset*2L)
+                input.readFully(bytes,dest,count*2)
+            }
+        }
+        read(left,left.end-left.start-a,a,0)
+        read(right,0,b,a*2)
+        return BoundaryClip(bytes,a,b,left.end)
     }
 
     /** Revalidate the full committed prefix and expected receipt before any local preview. */

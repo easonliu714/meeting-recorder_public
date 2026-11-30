@@ -1,4 +1,4 @@
-package com.example.meeting_recorder.public_lab_v48.groq_stt_lab
+package com.example.meeting_recorder.public_lab_v49.groq_stt_lab
 
 import java.io.File
 import java.io.FileOutputStream
@@ -356,7 +356,7 @@ fun main(args:Array<String>) {
         case("actual child process exit preserves two committed Parts and isolated raw tail") { d,id,_ ->
             val child=ProcessBuilder(File(System.getProperty("java.home"),"bin/java").path,
                 "-cp",System.getProperty("java.class.path"),
-                "com.example.meeting_recorder.public_lab_v48.groq_stt_lab.LabMultiPartProofHostTestKt",
+                "com.example.meeting_recorder.public_lab_v49.groq_stt_lab.LabMultiPartProofHostTestKt",
                 "--fixture-abrupt-exit",d.path).inheritIO().start()
             if(!child.waitFor(30,java.util.concurrent.TimeUnit.SECONDS)){
                 child.destroyForcibly();error("fixture timeout")
@@ -394,6 +394,34 @@ fun main(args:Array<String>) {
             reject{proof.inspectTail(0,3,false)}
             check(gap.readBytes().contentEquals(byteArrayOf(7)))
         }
+        case("exact adjacent boundary PCM clip is bounded and read only") { d,id,_ ->
+            val data=ByteArray(400000){(it%251).toByte()}
+            LabMultiPartSink(d,id,200000,3,{true}).use{sink->
+                sink.accept(data);sink.finish(true)
+            }
+            val proof=LabMultiPartProof(d,id)
+            val parts=proof.recoverSnapshot().receipts
+            val original=d.listFiles()!!.associate{it.name to it.readBytes()}
+            val clip=proof.boundaryClip(1,parts[0].sha,parts[1].sha)
+            check(clip.leftFrames==80000&&clip.rightFrames==80000&&clip.boundary==100000L)
+            check(clip.pcm.contentEquals(data.copyOfRange(40000,360000)))
+            reject{proof.boundaryClip(1,parts[1].sha,parts[0].sha)}
+            reject{proof.boundaryClip(2,parts[1].sha,parts[0].sha)}
+            original.forEach{(name,bytes)->check(File(d,name).readBytes().contentEquals(bytes))}
+        }
+        case("boundary clip uses only available short second committed part") { d,id,_ ->
+            val data=ByteArray(28){it.toByte()}
+            LabMultiPartSink(d,id,12,3,{true}).use{sink->sink.accept(data);sink.finish(true)}
+            val proof=LabMultiPartProof(d,id)
+            val p=proof.recoverSnapshot().receipts
+            val clip=proof.boundaryClip(2,p[1].sha,p[2].sha)
+            check(clip.leftFrames==6&&clip.rightFrames==2&&clip.boundary==12L)
+            check(clip.pcm.contentEquals(data.copyOfRange(12,28)))
+            val raw=File(d,"part_000003_inflight.pcm")
+            raw.writeBytes(byteArrayOf(0,0,0,0))
+            reject{proof.boundaryClip(2,p[1].sha,p[2].sha)}
+        }
+        println("LAB_D_LONG_BOUNDARY_CLIP_HOST_PASS")
         println("LAB_D_LONG_TAIL_RECOVERY_HOST_PASS")
         println("LAB_D_LONG_PREFIX_CHECKPOINT_HOST_PASS")
         println("LAB_D_LONG_LOCAL_MANIFEST_HOST_PASS")

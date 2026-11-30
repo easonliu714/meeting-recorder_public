@@ -1,4 +1,4 @@
-package com.example.meeting_recorder.public_lab_v48.groq_stt_lab
+package com.example.meeting_recorder.public_lab_v49.groq_stt_lab
 
 import android.content.Context
 import android.media.AudioFormat
@@ -100,6 +100,21 @@ internal object LabDLongCapture {
         val result=snapshot(dir,UUID.fromString(name),true)
         check(pointer.readText(Charsets.US_ASCII)==name){"LAB_D_LONG_POINTER_HOLD"}
         return result
+    }
+    /** A bounded in-memory window; only the explicit latest session and two committed parts. */
+    fun boundaryClip(context:Context,session:String,index:Int,leftSha:String,rightSha:String):LabMultiPartProof.BoundaryClip {
+        check(uuid.matches(session) && index in 1..2 &&
+            listOf(leftSha,rightSha).all{Regex("^[0-9a-f]{64}$").matches(it)}){"LAB_D_LONG_PLAYBACK_INPUT_HOLD"}
+        val folder=base(context,false)
+        val pointer=File(folder,"latest_long_attempt_v1.txt")
+        check(regular(pointer)&&pointer.length()==36L&&pointer.readText(Charsets.US_ASCII)==session){
+            "LAB_D_LONG_PLAYBACK_SESSION_HOLD"
+        }
+        val dir=File(folder,session)
+        check(dir.isDirectory&&dir.absoluteFile==dir.canonicalFile){"LAB_D_LONG_PLAYBACK_SESSION_HOLD"}
+        val clip=LabMultiPartProof(dir,UUID.fromString(session)).boundaryClip(index,leftSha,rightSha)
+        check(pointer.readText(Charsets.US_ASCII)==session){"LAB_D_LONG_PLAYBACK_SESSION_HOLD"}
+        return clip
     }
     /** Resolve only the verified committed Part from the explicit current session. */
     fun previewFile(context:Context,session:String,index:Int,sha:String):File {

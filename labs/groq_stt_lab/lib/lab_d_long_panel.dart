@@ -362,6 +362,28 @@ class _LabDLongPanelState extends State<LabDLongPanel> with WidgetsBindingObserv
         +(stopped?'已停止':'已結束')+'。實際聽感須由使用者確認。');
     }catch(e){_failure(e);}finally{if(mounted)setState((){_busy=false;_previewing=false;});}
   }
+  Future<void> _boundaryPreview(int index)async{
+    final session=_verifiedSession,left=_verifiedShas[index],right=_verifiedShas[index+1];
+    if(_busy||_running||session==null||left==null||right==null)return;
+    setState((){_busy=true;_previewing=true;});
+    try{
+      final p=await api.invokeMapMethod<String,dynamic>('labDLongBoundaryPreview',
+        {'session':session,'index':index,'leftSha':left,'rightSha':right});
+      final a=p?['leftFrames'],b=p?['rightFrames'],f=p?['boundary'],
+        n=p?['renderedFrames'],stopped=p?['stopped'];
+      if(p?['index']!=index||a is! int||b is! int||f is! int||n is! int||
+         stopped is! bool||a<=0||b<=0||a>80000||b>80000||
+         f!=index*57600000||n<0||n>a+b||(!stopped&&n!=a+b)){
+        throw StateError('LAB_D_LONG_BOUNDARY_PLAYBACK_HOLD');
+      }
+      widget.debug.record('LAB_D_LONG_BOUNDARY_PREVIEW_RESULT',{
+        'index':index,'boundary_frames':f,'left_frames':a,'right_frames':b,
+        'rendered_frames':n,'stopped':stopped});
+      if(mounted)setState(()=>_report+='\nPart $index/${index+1} 接縫預聽：'
+        '前 $a 樣本；後 $b 樣本；邊界 $f；播放 $n 樣本。'
+        +(stopped?'已停止。':'已結束。')+'僅代表本機播放，實際聽感須由使用者確認。');
+    }catch(e){_failure(e);}finally{if(mounted)setState((){_busy=false;_previewing=false;});}
+  }
   Future<void> _stopPreview()async{
     try{await api.invokeMethod<void>('labDLongPreviewStop');}catch(e){_failure(e);}
   }
@@ -400,6 +422,9 @@ class _LabDLongPanelState extends State<LabDLongPanel> with WidgetsBindingObserv
     for(final index in _verifiedShas.keys)
       OutlinedButton(onPressed:_busy||_running?null:()=>_preview(index),
         child:Text('唯讀預聽 Part $index（最多 10 秒）')),
+    for(final index in _verifiedShas.keys.where((i)=>_verifiedShas.containsKey(i+1)))
+      OutlinedButton(onPressed:_busy||_running?null:()=>_boundaryPreview(index),
+        child:Text('唯讀接縫預聽 Part $index/${index+1}（前後各最多 5 秒）')),
     if(_previewing) OutlinedButton(onPressed:_stopPreview,child:const Text('停止預聽')),
     Text(_report),
   ]);

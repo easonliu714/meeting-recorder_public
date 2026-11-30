@@ -9,16 +9,16 @@ WORKFLOW = (REPO / ".github/workflows/public-groq-lab-v021-debug-apk.yml")
 
 def identity_is_consistent(workflow: str, pubspec: str, debug: str) -> bool:
     return all((
-        'version: 0.4.43+48' in pubspec,
-        "versionName = '0.4.43'" in debug,
-        'versionCode = 48' in debug,
-        'public_lab_v48.groq_stt_lab' in debug,
-        'echo "VERSION=0.4.43+48"' in workflow,
-        '--build-name=0.4.43 --build-number=48' in workflow,
-        "versionName='0.4.43'" in workflow,
-        "versionCode='48'" in workflow,
-        'public_lab_v48.groq_stt_lab' in workflow,
-        'groq-stt-lab-v0.4.43+48-public-debug.apk' in workflow,
+        'version: 0.4.44+49' in pubspec,
+        "versionName = '0.4.44'" in debug,
+        'versionCode = 49' in debug,
+        'public_lab_v49.groq_stt_lab' in debug,
+        'echo "VERSION=0.4.44+49"' in workflow,
+        '--build-name=0.4.44 --build-number=49' in workflow,
+        "versionName='0.4.44'" in workflow,
+        "versionCode='49'" in workflow,
+        'public_lab_v49.groq_stt_lab' in workflow,
+        'groq-stt-lab-v0.4.44+49-public-debug.apk' in workflow,
     ))
 
 class BuildIdentityParityTests(unittest.TestCase):
@@ -36,19 +36,19 @@ class BuildIdentityParityTests(unittest.TestCase):
         self.assertIn('--org=' + organization, bootstrap)
         self.assertIn('android/app/src/main/kotlin/' + package_path, bootstrap)
         self.assertNotIn('public_lab_v25', bootstrap)
-        self.assertIn('v0.4.43+48', bootstrap)
+        self.assertIn('v0.4.44+49', bootstrap)
 
     def test_stale_provenance_fails_closed(self):
         workflow = WORKFLOW.read_text(encoding='utf8')
         pubspec = (LAB / 'pubspec.yaml').read_text(encoding='utf8')
         debug = (LAB / 'lib/lab_debug_log.dart').read_text(encoding='utf8')
         self.assertFalse(identity_is_consistent(
-            workflow.replace('echo "VERSION=0.4.43+48"',
+            workflow.replace('echo "VERSION=0.4.44+49"',
                              'echo "VERSION=0.4.17+22"'),
             pubspec, debug))
         self.assertFalse(identity_is_consistent(
             workflow, pubspec,
-            debug.replace("versionCode = 48", "versionCode = 21")))
+            debug.replace("versionCode = 49", "versionCode = 21")))
 
 if __name__ == '__main__':
     unittest.main()

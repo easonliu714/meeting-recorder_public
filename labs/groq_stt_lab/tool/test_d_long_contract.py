@@ -148,6 +148,16 @@ class DLongContracts(unittest.TestCase):
                       "LAB_D_LONG_PREVIEW_RESULT"):
             self.assertIn(token,UI)
         self.assertNotIn("sourcePath",UI)
+    def test_boundary_preview_reads_only_committed_adjacent_pcm(self):
+        proof=(LAB/"native/LabMultiPartProof.kt").read_text()
+        for token in ("fun boundaryClip", "left.end==right.start", "verifyRaw(left);verifyRaw(right)",
+                      "minOf(80000L", 'RandomAccessFile(wav,"r")', "input.readFully"):
+            self.assertIn(token,proof)
+        self.assertIn("LabDLongCapture.boundaryClip",ACTIVITY)
+        self.assertIn("AudioTrack.MODE_STATIC",ACTIVITY)
+        self.assertIn("track.release()",ACTIVITY)
+        self.assertIn("唯讀接縫預聽 Part",UI)
+        self.assertIn("LAB_D_LONG_BOUNDARY_PREVIEW_RESULT",UI)
     def test_user_tap_permissions_and_verdict_truth(self):
         for token in ('"labDLongStart"','"labDLongStop"','"labDLongStatus"',
                       '"labDLongRecover"','"labDLongContinue"','"labDLongEnd"',
