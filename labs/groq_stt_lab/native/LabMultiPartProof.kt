@@ -1,4 +1,4 @@
-package com.example.meeting_recorder.public_lab_v47.groq_stt_lab
+package com.example.meeting_recorder.public_lab_v48.groq_stt_lab
 
 import java.io.File
 import java.io.FileOutputStream
@@ -116,6 +116,58 @@ internal class LabMultiPartProof(private val folder: File, private val session: 
                 check(a.read() == -1 && b.read() == -1) { "LAB_D_LONG_RAW_MATCH_HOLD" }
             }
         }
+    }
+
+    /** Read-only evidence for the next uncommitted Part, not pre-crash extent proof. */
+    fun inspectTail(committedCount:Int,partLimit:Int,finished:Boolean):Map<String,Any?> {
+        check(partLimit in 1..3 && committedCount in 0..partLimit){"LAB_D_LONG_TAIL_HOLD"}
+        val pattern=Regex("^part_([0-9]{6})(_inflight[.]pcm|[.]wav)$")
+        fun candidates()=(root().listFiles()?:error("LAB_D_LONG_TAIL_HOLD"))
+            .filter{it.name.startsWith("part_") &&
+                (it.name.endsWith("_inflight.pcm")||it.name.endsWith(".wav"))}
+            .filter{f->
+                val m=pattern.matchEntire(f.name)?:error("LAB_D_LONG_TAIL_HOLD")
+                val i=m.groupValues[1].toInt()
+                check(i in 1..partLimit && regular(f)){"LAB_D_LONG_TAIL_HOLD"}
+                if(i>committedCount)check(i==committedCount+1){"LAB_D_LONG_TAIL_HOLD"}
+                i>committedCount
+            }.sortedBy{it.name}
+        val files=candidates()
+        check(!finished||files.isEmpty()){"LAB_D_LONG_TAIL_HOLD"}
+        val raw=files.singleOrNull{it.name.endsWith("_inflight.pcm")}
+        val wav=files.singleOrNull{it.name.endsWith(".wav")}
+        check(files.size==(if(raw==null)0 else 1)+(if(wav==null)0 else 1) &&
+            (wav==null||raw!=null)){"LAB_D_LONG_TAIL_HOLD"}
+        fun fingerprint(f:File?,max:Long):Pair<Long,String?> {
+            if(f==null)return 0L to null
+            val size=f.length();val modified=f.lastModified()
+            check(size in 0L..max){"LAB_D_LONG_TAIL_HOLD"}
+            val md=MessageDigest.getInstance("SHA-256")
+            var total=0L
+            f.inputStream().buffered().use{input->
+                val buf=ByteArray(32768)
+                while(true){
+                    val n=input.read(buf);if(n<0)break
+                    total+=n
+                    check(total<=size){"LAB_D_LONG_TAIL_HOLD"}
+                    md.update(buf,0,n)
+                }
+            }
+            check(regular(f)&&total==size&&f.length()==size&&f.lastModified()==modified){
+                "LAB_D_LONG_TAIL_HOLD"
+            }
+            return size to md.digest().joinToString(""){"%02x".format(it)}
+        }
+        val (rawBytes,rawSha)=fingerprint(raw,115200000L)
+        val (wavBytes,wavSha)=fingerprint(wav,115200044L)
+        check(candidates().map{it.name}==files.map{it.name}){"LAB_D_LONG_TAIL_HOLD"}
+        return mapOf("state" to when {
+            wav!=null->"LOCAL_TAIL_RAW_WAV_OBSERVED_NOT_COMMITTED"
+            raw!=null->"LOCAL_TAIL_RAW_OBSERVED_NOT_COMMITTED"
+            else->"LOCAL_TAIL_NONE_OBSERVED_NOT_VERIFIED"
+        },"index" to if(raw==null)0 else committedCount+1,
+            "rawBytes" to rawBytes,"rawSha256" to rawSha,
+            "wavBytes" to wavBytes,"wavSha256" to wavSha)
     }
 
     /** Revalidate the full committed prefix and expected receipt before any local preview. */

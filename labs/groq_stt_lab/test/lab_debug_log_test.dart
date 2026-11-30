@@ -5,6 +5,7 @@ import 'package:groq_stt_lab/lab_debug_log.dart';
 
 Map<String,Object?> _readback()=> {
   'parts':1,'frames':640000,'tail_bytes_uncommitted':0,
+  'tail_state':'LOCAL_TAIL_NONE_OBSERVED_NOT_VERIFIED','tail_wav_bytes':0,
   'pts_count':3,'pts_receipt_version':2,'pts_bounded_pair_frames':639682,
   'pts_unknown_frames':318,'pts_outside_committed_samples':0,
   'pts_committed_boundaries':0,'prefix_matched':1,'prefix_missing':0,
@@ -46,6 +47,26 @@ void main() {
     expect(bad,isNot(contains('LAB_D_LONG_HISTORICAL_READBACK')));
   });
 
+  test('interrupted tail summary preserves only counts and explicitly uncommitted status',() async {
+    final dir=await Directory.systemTemp.createTemp('lab_d_tail_log_');
+    addTearDown(()=>dir.delete(recursive:true));
+    final journal=LabDebugJournal(supportDirectory:() async=>dir);
+    final data={..._readback(),'parts':0,'frames':0,'tail_bytes_uncommitted':641,
+      'tail_wav_bytes':0,'tail_state':'LOCAL_TAIL_RAW_OBSERVED_NOT_COMMITTED',
+      'pts_bounded_pair_frames':0,'pts_unknown_frames':0,'pts_outside_committed_samples':3,
+      'prefix_matched':0,'prefix_missing':0,'prefix_state':'LOCAL_PREFIX_EMPTY_NOT_VERIFIED',
+      'manifest_state':'LOCAL_MANIFEST_UNSEALED_NOT_VERIFIED','readback_status':'uncommitted',
+      'pts_endpoint_state':'ENDPOINT_NOT_VERIFIED'};
+    await journal.recordDReadback(data);
+    final text=await LabDebugJournal(supportDirectory:() async=>dir).exportSnapshot();
+    expect(text,contains('tail_state=LOCAL_TAIL_RAW_OBSERVED_NOT_COMMITTED'));
+    expect(text,contains('tail_bytes_uncommitted=641'));
+    expect(text,contains('frames=0'));
+    await expectLater(journal.recordDReadback({...data,'raw_sha256':'private-hash'}),throwsStateError);
+    await expectLater(journal.recordDReadback({...data,'tail_state':'LOCAL_TAIL_NONE_OBSERVED_NOT_VERIFIED'}),throwsStateError);
+    await expectLater(journal.recordDReadback({...data,'tail_wav_bytes':4}),throwsStateError);
+  });
+
   test('Gate D failed storage cannot report a newly saved readback',() async {
     final dir=await Directory.systemTemp.createTemp('lab_d_log_fail_');
     addTearDown(()=>dir.delete(recursive:true));
@@ -58,7 +79,7 @@ void main() {
   });
 
   test('exported filename is derived from actual APK identity', () {
-    expect(LabBuildInfo.exportNameStem, 'groq_lab_v0_4_42_build47');
+    expect(LabBuildInfo.exportNameStem, 'groq_lab_v0_4_43_build48');
   });
 
   test('exported diagnostic is versioned, bounded and never includes paths', () {
@@ -68,9 +89,9 @@ void main() {
     journal.record('SOURCE_PROBE_HOLD',
         {'code': 'LAB_AUDIO_UNSUPPORTED_CODEC', 'token': 'Bearer secret'});
     final text = journal.snapshot();
-    expect(text, contains('build_version=0.4.42+47'));
+    expect(text, contains('build_version=0.4.43+48'));
     expect(text, contains('source_commit='));
-    expect(text, contains('app_id=com.example.meeting_recorder.public_lab_v47.groq_stt_lab'));
+    expect(text, contains('app_id=com.example.meeting_recorder.public_lab_v48.groq_stt_lab'));
     expect(text, contains('SOURCE_PROBE_OK'));
     expect(text, contains('code=LAB_AUDIO_UNSUPPORTED_CODEC'));
     expect(text, contains('path=REDACTED'));

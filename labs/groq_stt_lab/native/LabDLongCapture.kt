@@ -1,4 +1,4 @@
-package com.example.meeting_recorder.public_lab_v47.groq_stt_lab
+package com.example.meeting_recorder.public_lab_v48.groq_stt_lab
 
 import android.content.Context
 import android.media.AudioFormat
@@ -51,17 +51,8 @@ internal object LabDLongCapture {
         val parts=proof?.receipts?:emptyList()
         check(parts.size<=PART_LIMIT){"LAB_D_LONG_PART_LIMIT_HOLD"}
         if(verifyOriginal) parts.forEach { LabMultiPartProof(dir,id).verifyRaw(it) }
-        val rx=Regex("^part_([0-9]{6})_inflight[.]pcm$")
-        var tail=0L
-        items.forEach{file->
-            val m=rx.matchEntire(file.name)?:return@forEach
-            val idx=m.groupValues[1].toInt()
-            check(idx in 1..PART_LIMIT && regular(file) && file.length()<=PART_BYTES) {
-                "LAB_D_LONG_TAIL_HOLD"
-            }
-            if(idx>parts.size)tail+=file.length()
-        }
-        check(proof?.finished!=true || tail==0L){"LAB_D_LONG_SEAL_HOLD"}
+        val tailEvidence=LabMultiPartProof(dir,id).inspectTail(parts.size,PART_LIMIT,proof?.finished==true)
+        val tail=tailEvidence["rawBytes"] as Long
         val pts=LabDLongPts.read(dir)
         val status=LabDLongPts.inspect(pts)
         val records=parts.map{"${it.index}:${it.start}:${it.end}:${it.bytes}:${it.sha}"}
@@ -80,6 +71,7 @@ internal object LabDLongCapture {
                 "end" to p.end,"bytes" to p.bytes,"sha12" to p.sha.take(12),
                 "sha256" to p.sha,"rawMatches" to verifyOriginal)},
             "tailBytes" to tail,
+            "tailEvidence" to tailEvidence,
             "session" to id.toString(),
             "ptsCount" to pts.size,
             "ptsStatus" to status,

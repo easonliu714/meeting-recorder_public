@@ -118,6 +118,18 @@ class DLongContracts(unittest.TestCase):
         self.assertLess(proof.index("proof.verifyRaw(receipt)"),proof.index("callback(receipt)"))
         self.assertIn("已提交 Part 持久化檢查點",UI)
         self.assertIn("'prefix_state':prefixState",UI)
+    def test_uncommitted_tail_readback_never_promotes_or_exports_digest(self):
+        proof=(LAB/"native/LabMultiPartProof.kt").read_text(encoding="utf8")
+        for token in ("fun inspectTail", "LOCAL_TAIL_RAW_WAV_OBSERVED_NOT_COMMITTED",
+                      "LOCAL_TAIL_NONE_OBSERVED_NOT_VERIFIED", "LAB_D_LONG_TAIL_HOLD"):
+            self.assertIn(token,proof)
+        self.assertIn("inspectTail(parts.size,PART_LIMIT,proof?.finished==true)",CAPTURE)
+        self.assertIn("未提交尾段唯讀證據",UI)
+        self.assertIn("'tail_state':tailState",UI)
+        self.assertIn("'tail_wav_bytes':tailWav",UI)
+        payload=UI.split("recordDReadback({",1)[1].split("});",1)[0]
+        self.assertNotIn("rawSha",payload)
+        self.assertNotIn("wavSha",payload)
     def test_sealed_wav_preview_is_local_and_requires_verified_receipt(self):
         proof=(LAB/"native/LabMultiPartProof.kt").read_text()
         for token in ("fun verifyRaw", "fun verifiedWav", "recoverSnapshot().receipts",

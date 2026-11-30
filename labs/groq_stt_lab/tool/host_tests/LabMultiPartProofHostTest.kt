@@ -1,4 +1,4 @@
-package com.example.meeting_recorder.public_lab_v47.groq_stt_lab
+package com.example.meeting_recorder.public_lab_v48.groq_stt_lab
 
 import java.io.File
 import java.io.FileOutputStream
@@ -17,7 +17,20 @@ private fun wav(dir: File, n: Int, frames: Int, marker: Byte): File {
     return File(dir, "part_%06d.wav".format(n)).apply { writeBytes(b.array()) }
 }
 private fun reject(block: () -> Unit) { check(runCatching(block).isFailure) }
-fun main() {
+fun main(args:Array<String>) {
+    if(args.size==2&&args[0]=="--fixture-abrupt-exit"){
+        val d=File(args[1]);val id=UUID.fromString(d.name)
+        check(d.isDirectory&&d.listFiles()!!.isEmpty())
+        LabDLongPts.beginManifest(d,UUID.randomUUID().toString())
+        val sink=LabMultiPartSink(d,id,12,3,{true},onVerifiedPart={r->
+            LabDLongPts.publishPrefix(d,r.index,"${r.index}:${r.start}:${r.end}:${r.bytes}:${r.sha}")
+        })
+        sink.accept(ByteArray(28){(it+1).toByte()})
+        // Test child only: leave the third raw Part open without close/finish.
+        Runtime.getRuntime().halt(0)
+        return
+    }
+    check(args.isEmpty())
     val base = Files.createTempDirectory("lab-multipart-host-").toFile()
     var count = 0
     fun case(name: String, body: (File, UUID, LabMultiPartProof) -> Unit) {
@@ -340,6 +353,48 @@ fun main() {
             check(!File(d,"capture_prefix_000002.txt").exists()&&!File(d,"finished_v1.txt").exists())
             original.forEach{(n,b)->check(File(d,n).readBytes().contentEquals(b))}
         }
+        case("actual child process exit preserves two committed Parts and isolated raw tail") { d,id,_ ->
+            val child=ProcessBuilder(File(System.getProperty("java.home"),"bin/java").path,
+                "-cp",System.getProperty("java.class.path"),
+                "com.example.meeting_recorder.public_lab_v48.groq_stt_lab.LabMultiPartProofHostTestKt",
+                "--fixture-abrupt-exit",d.path).inheritIO().start()
+            if(!child.waitFor(30,java.util.concurrent.TimeUnit.SECONDS)){
+                child.destroyForcibly();error("fixture timeout")
+            }
+            check(child.exitValue()==0)
+            val proof=LabMultiPartProof(d,id)
+            val parts=proof.recoverSnapshot()
+            check(!parts.finished&&parts.receipts.size==2)
+            parts.receipts.forEach{proof.verifyRaw(it)}
+            val records=parts.receipts.map{"${it.index}:${it.start}:${it.end}:${it.bytes}:${it.sha}"}
+            check(LabDLongPts.prefixState(d,records)["matched"]==2)
+            val original=d.listFiles()!!.associate{it.name to it.readBytes()}
+            val tail=proof.inspectTail(2,3,false)
+            check(tail["state"]=="LOCAL_TAIL_RAW_OBSERVED_NOT_COMMITTED"&&tail["index"]==3&&tail["rawBytes"]==4L)
+            check(File(d,"part_000003_inflight.pcm").readBytes().contentEquals(byteArrayOf(25,26,27,28)))
+            check(tail==LabMultiPartProof(d,id).inspectTail(2,3,false))
+            reject{proof.verifiedWav(3,tail["rawSha256"] as String)}
+            check(!File(d,"finished_v1.txt").exists())
+            original.forEach{(n,b)->check(File(d,n).readBytes().contentEquals(b))}
+        }
+        case("tail inventory preserves odd bytes and uncommitted partial WAV without promotion") { d,_,proof ->
+            check(proof.inspectTail(0,3,false)["state"]=="LOCAL_TAIL_NONE_OBSERVED_NOT_VERIFIED")
+            val raw=File(d,"part_000001_inflight.pcm")
+            val wav=File(d,"part_000001.wav")
+            raw.writeBytes(byteArrayOf(1,2,3));wav.writeBytes(byteArrayOf(82,73))
+            val t=proof.inspectTail(0,3,false)
+            check(t["state"]=="LOCAL_TAIL_RAW_WAV_OBSERVED_NOT_COMMITTED")
+            check(t["rawBytes"]==3L&&t["wavBytes"]==2L)
+            check(t["rawSha256"]=="039058c6f2c0cb492c533b0a4d14ef77cc0f78abccced5287d84a1a2011cfb81")
+            reject{proof.inspectTail(0,3,true)}
+            check(raw.readBytes().contentEquals(byteArrayOf(1,2,3)))
+            check(wav.readBytes().contentEquals(byteArrayOf(82,73)))
+            reject{proof.recoverSnapshot()}
+            val gap=File(d,"part_000003_inflight.pcm");gap.writeBytes(byteArrayOf(7))
+            reject{proof.inspectTail(0,3,false)}
+            check(gap.readBytes().contentEquals(byteArrayOf(7)))
+        }
+        println("LAB_D_LONG_TAIL_RECOVERY_HOST_PASS")
         println("LAB_D_LONG_PREFIX_CHECKPOINT_HOST_PASS")
         println("LAB_D_LONG_LOCAL_MANIFEST_HOST_PASS")
         println("HOST_REGRESSION=$count/$count PASS")

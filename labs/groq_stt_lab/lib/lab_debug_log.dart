@@ -8,9 +8,9 @@ import 'package:share_plus/share_plus.dart';
 /// Stable build identity shown to Owner and embedded in every exported log.
 final class LabBuildInfo {
   const LabBuildInfo._();
-  static const versionName = '0.4.42';
-  static const versionCode = 47;
-  static const applicationId = 'com.example.meeting_recorder.public_lab_v47.groq_stt_lab';
+  static const versionName = '0.4.43';
+  static const versionCode = 48;
+  static const applicationId = 'com.example.meeting_recorder.public_lab_v48.groq_stt_lab';
   static const sourceSha = String.fromEnvironment('LAB_BUILD_SHA', defaultValue: 'UNPINNED_LOCAL');
   static String get exportNameStem =>
       'groq_lab_v' + versionName.replaceAll('.', '_') +
@@ -31,12 +31,15 @@ final class LabDebugJournal {
   static const _readbackName = 'gate_d_readback_v1.json';
   static const _numberFields = <String,int>{
     'parts':3,'frames':144000000,'tail_bytes_uncommitted':115200000,
+    'tail_wav_bytes':115200044,
     'pts_count':48,'pts_receipt_version':2,'pts_bounded_pair_frames':144000000,
     'pts_unknown_frames':144000000,'pts_outside_committed_samples':48,
     'pts_committed_boundaries':2,'prefix_matched':3,'prefix_missing':3,
   };
   static const _enumFields = <String,Set<String>>{
     'readback_status':{'completed','interrupted','uncommitted'},
+    'tail_state':{'LOCAL_TAIL_NONE_OBSERVED_NOT_VERIFIED','LOCAL_TAIL_RAW_OBSERVED_NOT_COMMITTED',
+      'LOCAL_TAIL_RAW_WAV_OBSERVED_NOT_COMMITTED'},
     'pts_state':{'NOT_VERIFIED','HARDWARE_PTS_OBSERVED_NOT_GAP_FREE',
       'LAB_D_LONG_PTS_RESET_OR_STALL_HOLD','LAB_D_LONG_PTS_UNALIGNED_HOLD','LAB_D_LONG_PTS_TIMEBASE_HOLD'},
     'pts_provenance':{'NOT_VERIFIED','LOCAL_SESSION_RECORDER_BOUND_NOT_ATTESTED'},
@@ -69,6 +72,10 @@ final class LabDebugJournal {
        (parts==0)!=(n('frames')==0)||
        (status=='completed'&&(parts==0||n('tail_bytes_uncommitted')!=0||n('pts_outside_committed_samples')!=0))||
        (status=='uncommitted'&&parts!=0)||
+       (data['tail_state']=='LOCAL_TAIL_NONE_OBSERVED_NOT_VERIFIED'&&
+         (n('tail_bytes_uncommitted')!=0||n('tail_wav_bytes')!=0))||
+       (data['tail_state']!='LOCAL_TAIL_RAW_WAV_OBSERVED_NOT_COMMITTED'&&n('tail_wav_bytes')!=0)||
+       ((status=='completed'||parts==3)&&data['tail_state']!='LOCAL_TAIL_NONE_OBSERVED_NOT_VERIFIED')||
        (status!='completed'&&data['manifest_state']=='LOCAL_MANIFEST_MATCH_NOT_ATTESTED')||
        data['prefix_state']!=(parts==0?'LOCAL_PREFIX_EMPTY_NOT_VERIFIED':
          missing==0?'LOCAL_PREFIX_MATCH_NOT_ATTESTED':'LOCAL_PREFIX_MISSING_NOT_VERIFIED')){
