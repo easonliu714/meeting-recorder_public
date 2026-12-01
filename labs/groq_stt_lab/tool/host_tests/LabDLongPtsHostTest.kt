@@ -1,4 +1,4 @@
-package com.example.meeting_recorder.public_lab_v50.groq_stt_lab
+package com.example.meeting_recorder.public_lab_v51.groq_stt_lab
 import java.io.File
 import java.nio.file.Files
 object LabDLongPtsHostTest {
@@ -69,6 +69,18 @@ object LabDLongPtsHostTest {
           before+shift,before+shift+1200000L))
     }
     val a=observed(s1);val b=observed(s2)
+    val raw=LabDLongPts.observations(listOf(a,b))
+    check(raw.size==2)
+    raw.zip(listOf(a,b)).forEach{(r,s)->
+      check(r["hardwareFrame"]==s.hardwareFrames&&r["hardwareNs"]==s.hardwareNs)
+      check(r["observedElapsedNs"]==s.observedMonoNs)
+      check(r["beforeMonoNs"]==s.observation!!.beforeMonoNs&&r["afterMonoNs"]==s.observation!!.afterMonoNs)
+      check(r["beforeElapsedNs"]==s.observation!!.beforeElapsedNs&&r["afterElapsedNs"]==s.observation!!.afterElapsedNs)
+    }
+    val unknownRaw=LabDLongPts.observations(listOf(a.copy(hardwareFrames=null,hardwareNs=null))).single()
+    check(unknownRaw["hardwareFrame"]==null&&unknownRaw["hardwareNs"]==null)
+    check(unknownRaw["beforeElapsedNs"]==a.observedMonoNs)
+    println("LAB_D_RAW_PTS_RECEIPT_HOST_PASS")
     check(LabDLongPts.observations(listOf(a)).single()["state"]=="BOUNDED_OBSERVATION_NOT_GAP_FREE")
     check(LabDLongPts.observations(listOf(a)).single()["lagUpperNs"]==2000000L)
     check(LabDLongPts.observations(listOf(s1)).single()["state"]=="LEGACY_TIMEBASE_NOT_VERIFIED")

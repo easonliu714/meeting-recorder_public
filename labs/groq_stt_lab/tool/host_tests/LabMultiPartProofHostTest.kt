@@ -1,4 +1,4 @@
-package com.example.meeting_recorder.public_lab_v50.groq_stt_lab
+package com.example.meeting_recorder.public_lab_v51.groq_stt_lab
 
 import java.io.File
 import java.io.FileOutputStream
@@ -356,7 +356,7 @@ fun main(args:Array<String>) {
         case("actual child process exit preserves two committed Parts and isolated raw tail") { d,id,_ ->
             val child=ProcessBuilder(File(System.getProperty("java.home"),"bin/java").path,
                 "-cp",System.getProperty("java.class.path"),
-                "com.example.meeting_recorder.public_lab_v50.groq_stt_lab.LabMultiPartProofHostTestKt",
+                "com.example.meeting_recorder.public_lab_v51.groq_stt_lab.LabMultiPartProofHostTestKt",
                 "--fixture-abrupt-exit",d.path).inheritIO().start()
             if(!child.waitFor(30,java.util.concurrent.TimeUnit.SECONDS)){
                 child.destroyForcibly();error("fixture timeout")
@@ -421,6 +421,42 @@ fun main(args:Array<String>) {
             raw.writeBytes(byteArrayOf(0,0,0,0))
             reject{proof.boundaryClip(2,p[1].sha,p[2].sha)}
         }
+        case("resource ledger torn write and publication failure preserve previous observation and audio") { d,id,_ ->
+            val data=ByteArray(28){it.toByte()}
+            LabMultiPartSink(d,id,12,3,{true}).use{sink->sink.accept(data);sink.finish(false)}
+            val original=d.listFiles()!!.associate{it.name to it.readBytes()}
+            val start="START ELAPSED_MS=0 FRAMES=0 PARTS=0 BATTERY_PCT=80 CHARGING=0 FREE_BYTES=1000 PSS_KIB=100"
+            val periodic="PERIODIC ELAPSED_MS=60000 FRAMES=14 PARTS=2 BATTERY_PCT=79 CHARGING=0 FREE_BYTES=0 PSS_KIB=100"
+            LabDResourceLedger.append(d,emptyList(),start)
+            val before=LabDResourceLedger.history(d)
+            reject{LabDResourceLedger.append(d,listOf(start),periodic,write={f,_->f.writeText("torn");throw java.io.IOException("fixture")})}
+            check(LabDResourceLedger.history(d)==before)
+            reject{LabDResourceLedger.append(d,listOf(start),periodic,write={f,_->f.writeText("torn")})}
+            check(LabDResourceLedger.history(d)==before)
+            reject{LabDResourceLedger.append(d,listOf(start),periodic,publish={_,_->throw java.io.IOException("fixture")})}
+            check(LabDResourceLedger.history(d)==before)
+            LabDResourceLedger.append(d,listOf(start),periodic)
+            val history=LabDResourceLedger.history(d)
+            check(history.contains("LAST_PERSISTED_NOT_TERMINAL")&&history.contains("FREE_BYTES=0"))
+            reject{LabDResourceLedger.append(d,listOf(start),periodic)}
+            reject{LabDResourceLedger.append(d,listOf(start,periodic),periodic.replace("ELAPSED_MS=60000","ELAPSED_MS=1"))}
+            original.forEach{(name,bytes)->check(File(d,name).readBytes().contentEquals(bytes))}
+            val proof=LabMultiPartProof(d,id)
+            check(proof.recoverSnapshot().receipts.size==2)
+            proof.recoverSnapshot().receipts.forEach{proof.verifyRaw(it)}
+            val ledger=File(d,"resource_probe_v1.txt")
+            ledger.writeText(ledger.readText().replace("BATTERY_PCT=79","BATTERY_PCT=78"))
+            check(LabDResourceLedger.history(d)=="RESOURCE_HISTORY_HOLD_NOT_VERIFIED")
+        }
+        case("resource ledger rejects symlink and does not fabricate terminal observation") { d,_,_ ->
+            val other=File(d,"unchanged.txt").apply{writeText("untouched")}
+            val link=File(d,"resource_probe_v1.txt")
+            Files.createSymbolicLink(link.toPath(),other.toPath())
+            check(LabDResourceLedger.history(d)=="RESOURCE_HISTORY_HOLD_NOT_VERIFIED")
+            reject{LabDResourceLedger.append(d,emptyList(),"START ELAPSED_MS=0 FRAMES=0 PARTS=0 BATTERY_PCT=80 CHARGING=0 FREE_BYTES=1000 PSS_KIB=100")}
+            check(other.readText()=="untouched")
+        }
+        println("LAB_D_RESOURCE_LEDGER_FAULT_HOST_PASS")
         println("LAB_D_LONG_BOUNDARY_CLIP_HOST_PASS")
         println("LAB_D_LONG_TAIL_RECOVERY_HOST_PASS")
         println("LAB_D_LONG_PREFIX_CHECKPOINT_HOST_PASS")

@@ -214,6 +214,7 @@ class _LabDLongPanelState extends State<LabDLongPanel> with WidgetsBindingObserv
       final observationLines=<String>[];
       const observationStates={'LEGACY_TIMEBASE_NOT_VERIFIED','HARDWARE_UNAVAILABLE_NOT_VERIFIED',
         'FUTURE_TIMESTAMP_HOLD','WIDE_WINDOW_HOLD','STALE_TIMESTAMP_HOLD','BOUNDED_OBSERVATION_NOT_GAP_FREE'};
+      final rawReceipts=<Map>[];
       for(final raw in observations){
         if(raw is! Map)throw StateError('LAB_D_LONG_PTS_OBSERVATION_HOLD');
         final v=raw['version'],f=raw['pcmFrame'],s=raw['state'];
@@ -225,7 +226,21 @@ class _LabDLongPanelState extends State<LabDLongPanel> with WidgetsBindingObserv
            (lo==null)!=(hi==null)||(lo!=null&&(lo is! int||hi is! int||lo>hi))){
           throw StateError('LAB_D_LONG_PTS_OBSERVATION_HOLD');
         }
-        observationLines.add('Receipt v$v；PCM $f；同時基取樣窗 ${m??"未知"} ns；'
+        final hf=raw['hardwareFrame'],hn=raw['hardwareNs'],obs=raw['observedElapsedNs'];
+        final bm=raw['beforeMonoNs'],am=raw['afterMonoNs'],
+          be=raw['beforeElapsedNs'],ae=raw['afterElapsedNs'];
+        if((hf==null)!=(hn==null)||(hf!=null&&(hf is! int||hf<0||hn is! int||hn<=0))||
+           obs is! int||obs<=0||
+           (v==2&&(bm is! int||am is! int||be is! int||ae is! int||
+             bm<=0||am<bm||be!=obs||ae<be||am-bm!=m||ae-be!=el||
+             (hn==null?(lo!=null||hi!=null):(lo!=bm-(hn as int)||hi!=am-hn))))||
+           (v==1&&(bm!=null||am!=null||be!=null||ae!=null))){
+          throw StateError('LAB_D_LONG_PTS_OBSERVATION_HOLD');
+        }
+        rawReceipts.add(raw);
+        observationLines.add('Receipt v$v；PCM $f；硬體 framePosition ${hf??"未知"}；'
+          '硬體 timestamp ns ${hn??"未知"}；observed elapsed ns $obs；'
+          'MONOTONIC ns ${bm??"未知"}–${am??"未知"}；elapsedRealtime ns ${be??"未知"}–${ae??"未知"}；同時基取樣窗 ${m??"未知"} ns；'
           'elapsed 取樣窗 ${el??"未知"} ns；硬體時間戳落後範圍 ${lo??"未知"}～${hi??"未知"} ns；$s');
       }
       final evidence=<String>[];
@@ -252,9 +267,19 @@ class _LabDLongPanelState extends State<LabDLongPanel> with WidgetsBindingObserv
               'CLOCK_DISCONTINUITY_HOLD','OBSERVATION_NOT_VERIFIED','BOUNDED_INTERVAL_NOT_GAP_FREE'}.contains(clockState)){
           throw StateError('LAB_D_LONG_PTS_CROSSWALK_HOLD');
         }
+        final left=rawReceipts[evidence.length],right=rawReceipts[evidence.length+1];
+        final lh=left['hardwareFrame'],rh=right['hardwareFrame'],
+          lt=left['hardwareNs'],rt=right['hardwareNs'];
+        if(left['pcmFrame']!=a||right['pcmFrame']!=b||
+          observed!=(right['observedElapsedNs'] as int)-(left['observedElapsedNs'] as int)||
+          n!=(lh is int&&rh is int?rh-lh:null)||
+          h!=(lt is int&&rt is int?rt-lt:null)||
+          e!=(n is int&&h is int&&n>0&&h>0?h-n*62500:null)){
+          throw StateError('LAB_D_LONG_PTS_CROSSWALK_HOLD');
+        }
         previous=b;
         evidence.add('PCM $a–$b；硬體差值 ${r??"未知"} frames；'
-          '硬體時計誤差 ${e??"未知"} ns；觀測間隔 $observed ns；'
+          '硬體幀增量 ${n??"未知"}；硬體時間增量 ${h??"未知"} ns；硬體時計誤差 ${e??"未知"} ns；觀測間隔 $observed ns；'
           '${c60==true?"跨60min ":""}${c120==true?"跨120min ":""}$state；同時基區間 $clockState');
       }
       // Verify the native partition covers exactly the sealed ranges, without

@@ -1,4 +1,4 @@
-package com.example.meeting_recorder.public_lab_v50.groq_stt_lab
+package com.example.meeting_recorder.public_lab_v51.groq_stt_lab
 
 import java.io.File
 import java.nio.ByteBuffer
@@ -51,6 +51,10 @@ internal object LabDLongPts {
             val o=s.observation
             mapOf("version" to if(o==null)1 else 2,
                 "pcmFrame" to s.capturedFrames,"state" to observationState(s),
+                "hardwareFrame" to s.hardwareFrames,"hardwareNs" to s.hardwareNs,
+                "observedElapsedNs" to s.observedMonoNs,
+                "beforeMonoNs" to o?.beforeMonoNs,"afterMonoNs" to o?.afterMonoNs,
+                "beforeElapsedNs" to o?.beforeElapsedNs,"afterElapsedNs" to o?.afterElapsedNs,
                 "monoWindowNs" to o?.let{it.afterMonoNs-it.beforeMonoNs},
                 "elapsedWindowNs" to o?.let{it.afterElapsedNs-it.beforeElapsedNs},
                 "lagLowerNs" to o?.let{v->s.hardwareNs?.let{v.beforeMonoNs-it}},
@@ -440,4 +444,86 @@ internal object LabDLongPts {
             sample
         }.also{inspect(it)}
     }
+}
+
+
+// Independent resource ledger storage, shared by Android capture and JVM fault tests.
+// No audio files, receipts or session pointers are modified by this component.
+internal object LabDResourceLedger {
+    private const val NAME="resource_probe_v1.txt"
+    private const val LIMIT=30000L
+    private val row=Regex("^(START|PERIODIC|PART_OBSERVED|CAPTURE_EXIT_NORMAL|CAPTURE_EXIT_OTHER) ELAPSED_MS=[0-9]{1,12} FRAMES=[0-9]{1,9} PARTS=[0-3] BATTERY_PCT=-?[0-9]{1,3} CHARGING=(-1|0|1) FREE_BYTES=-?[0-9]{1,18} PSS_KIB=-?[0-9]{1,12}$")
+    private fun digest(body:String)=java.security.MessageDigest.getInstance("SHA-256")
+        .digest(body.toByteArray(Charsets.US_ASCII)).joinToString(""){"%02x".format(it.toInt() and 255)}
+    private fun target(dir:File):File {
+        check(dir.isDirectory&&dir.absoluteFile==dir.canonicalFile){"LAB_D_RESOURCE_FOLDER_HOLD"}
+        val f=File(dir,NAME)
+        check(!Files.exists(f.toPath(),LinkOption.NOFOLLOW_LINKS)||
+            (Files.isRegularFile(f.toPath(),LinkOption.NOFOLLOW_LINKS)&&f.absoluteFile==f.canonicalFile)){
+            "LAB_D_RESOURCE_FILE_HOLD"
+        }
+        return f
+    }
+    private fun encoded(rows:List<String>):String {
+        check(rows.size in 1..180&&rows.first().startsWith("START ")&&rows.all{row.matches(it)}){
+            "LAB_D_RESOURCE_ROWS_HOLD"
+        }
+        var elapsed=-1L;var frames=-1L;var parts=-1L;var terminal=false
+        rows.forEachIndexed{i,r->
+            val fields=r.split(" ")
+            val kind=fields.first()
+            val n=fields.drop(1).map{it.substringAfter("=").toLong()}
+            check((i==0)==(kind=="START")&&!terminal&&n[0]>=elapsed&&n[1] in 0..144000000L&&
+                n[1]>=frames&&n[2]>=parts&&n[3] in -1..100&&n[5]>= -1&&
+                (n[6]== -1L||n[6]>0)){"LAB_D_RESOURCE_ROWS_HOLD"}
+            elapsed=n[0];frames=n[1];parts=n[2];terminal=kind.startsWith("CAPTURE_EXIT_")
+        }
+        val body=rows.joinToString("\n")+"\n"
+        val text=body+"SHA256="+digest(body)+"\n"
+        check(text.length<=LIMIT){"LAB_D_RESOURCE_ROWS_HOLD"}
+        return text
+    }
+    private fun read(f:File):List<String>{
+        check(Files.isRegularFile(f.toPath(),LinkOption.NOFOLLOW_LINKS)&&f.length() in 1L..LIMIT){
+            "LAB_D_RESOURCE_FILE_HOLD"
+        }
+        val text=f.readText(Charsets.US_ASCII)
+        val stored=text.trimEnd('\n').split('\n')
+        check(stored.size in 2..181){"LAB_D_RESOURCE_ROWS_HOLD"}
+        val rows=stored.dropLast(1)
+        check(encoded(rows)==text){"LAB_D_RESOURCE_CHECKSUM_HOLD"}
+        return rows
+    }
+    // Injected writer is only supplied by host fixtures; Android uses the default.
+    fun append(dir:File,prior:List<String>,next:String,
+        write:(File,ByteArray)->Unit={f,b->java.io.FileOutputStream(f).use{it.write(b);it.fd.sync()}},
+        publish:(File,File)->Unit={a,b->Files.move(a.toPath(),b.toPath(),
+            java.nio.file.StandardCopyOption.ATOMIC_MOVE,java.nio.file.StandardCopyOption.REPLACE_EXISTING);Unit}){
+        val f=target(dir)
+        check(if(Files.exists(f.toPath(),LinkOption.NOFOLLOW_LINKS))read(f)==prior else prior.isEmpty()){
+            "LAB_D_RESOURCE_PREFIX_HOLD"
+        }
+        val rows=prior+next
+        val text=encoded(rows)
+        val tmp=Files.createTempFile(dir.toPath(),"resource_probe_",".tmp").toFile()
+        try {
+            write(tmp,text.toByteArray(Charsets.US_ASCII))
+            check(read(tmp)==rows){"LAB_D_RESOURCE_READBACK_HOLD"}
+            check(target(dir)==f){"LAB_D_RESOURCE_FILE_HOLD"}
+            publish(tmp,f)
+            check(read(f)==rows){"LAB_D_RESOURCE_READBACK_HOLD"}
+        }finally{
+            // Only this operation's scratch file; never delete any original recording or receipt.
+            Files.deleteIfExists(tmp.toPath())
+        }
+    }
+    fun history(dir:File):String=try{
+        val f=target(dir)
+        if(!Files.exists(f.toPath(),LinkOption.NOFOLLOW_LINKS))"RESOURCE_HISTORY_ABSENT_NOT_VERIFIED"
+        else {
+            val rows=read(f)
+            (if(rows.last().startsWith("CAPTURE_EXIT_"))"RESOURCE_HISTORY_CAPTURE_EXIT_OBSERVED"
+                else "RESOURCE_HISTORY_LAST_PERSISTED_NOT_TERMINAL")+"\n"+rows.joinToString("\n")
+        }
+    }catch(_:Exception){"RESOURCE_HISTORY_HOLD_NOT_VERIFIED"}
 }

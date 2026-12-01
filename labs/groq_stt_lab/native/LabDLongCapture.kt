@@ -1,4 +1,4 @@
-package com.example.meeting_recorder.public_lab_v50.groq_stt_lab
+package com.example.meeting_recorder.public_lab_v51.groq_stt_lab
 
 import android.content.Context
 import android.media.AudioFormat
@@ -286,13 +286,7 @@ private class ResourceProbe(private val context:Context,private val dir:File,
     private fun persist(kind:String){
         check(rows.size<180)
         val row=sample(context,dir,kind,SystemClock.elapsedRealtime()-start,frames.get(),committed.get())
-        val body=(rows+row).joinToString("\n")+"\n"
-        val text=body+"SHA256="+digest(body)+"\n"
-        val tmp=File(dir,"resource_probe_v1.tmp")
-        FileOutputStream(tmp).use{it.write(text.toByteArray(Charsets.US_ASCII));it.fd.sync()}
-        Files.move(tmp.toPath(),File(dir,"resource_probe_v1.txt").toPath(),
-            StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING)
-        check(File(dir,"resource_probe_v1.txt").readText(Charsets.US_ASCII)==text)
+        LabDResourceLedger.append(dir,rows,row)
         rows.add(row)
     }
     fun begin(){
@@ -323,8 +317,6 @@ private class ResourceProbe(private val context:Context,private val dir:File,
         try{thread?.join(3000)}catch(_:InterruptedException){Thread.currentThread().interrupt()}
     }
     companion object {
-        private fun digest(body:String):String=java.security.MessageDigest.getInstance("SHA-256")
-            .digest(body.toByteArray(Charsets.US_ASCII)).joinToString(""){"%02x".format(it.toInt() and 255)}
         private fun sample(context:Context,dir:File,kind:String,elapsed:Long,frames:Int,parts:Int):String{
             val battery=try{context.getSystemService(android.os.BatteryManager::class.java)
                 ?.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY)
@@ -335,22 +327,8 @@ private class ResourceProbe(private val context:Context,private val dir:File,
             val pss=try{android.os.Debug.getPss().takeIf{it>0}?:-1L}catch(_:Exception){-1L}
             return "$kind ELAPSED_MS=$elapsed FRAMES=$frames PARTS=$parts BATTERY_PCT=$battery CHARGING=$charging FREE_BYTES=$space PSS_KIB=$pss"
         }
-        private val row=Regex("^(START|PERIODIC|PART_OBSERVED|CAPTURE_EXIT_NORMAL|CAPTURE_EXIT_OTHER) ELAPSED_MS=[0-9]{1,12} FRAMES=[0-9]{1,9} PARTS=[0-3] BATTERY_PCT=-?[0-9]{1,3} CHARGING=(-1|0|1) FREE_BYTES=-?[0-9]{1,18} PSS_KIB=-?[0-9]{1,12}$")
         fun report(context:Context,dir:File):String{
-            val target=File(dir,"resource_probe_v1.txt")
-            val history=try{
-                if(!target.exists()) "RESOURCE_HISTORY_ABSENT_NOT_VERIFIED"
-                else {
-                    check(Files.isRegularFile(target.toPath(),LinkOption.NOFOLLOW_LINKS)&&target.length() in 1L..30000L)
-                    val stored=target.readLines(Charsets.US_ASCII)
-                    check(stored.size in 2..181)
-                    val lines=stored.dropLast(1)
-                    check(stored.last()=="SHA256="+digest(lines.joinToString("\n")+"\n"))
-                    check(lines.first().startsWith("START ")&&lines.all{row.matches(it)})
-                    val terminal=lines.last().startsWith("CAPTURE_EXIT_")
-                    (if(terminal)"RESOURCE_HISTORY_CAPTURE_EXIT_OBSERVED" else "RESOURCE_HISTORY_LAST_PERSISTED_NOT_TERMINAL")+"\n"+lines.joinToString("\n")
-                }
-            }catch(_:Exception){"RESOURCE_HISTORY_HOLD_NOT_VERIFIED"}
+            val history=LabDResourceLedger.history(dir)
             return history+"\n"+sample(context,dir,"RECOVERY_BOOT_CLOCK",SystemClock.elapsedRealtime(),0,0)+
                 "\nUNKNOWN_VALUE=-1; RECOVERY_FRAMES_AND_PARTS_NOT_MEASURED"
         }

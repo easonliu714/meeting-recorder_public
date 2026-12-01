@@ -166,7 +166,14 @@ class DLongContracts(unittest.TestCase):
         self.assertIn("gate_d_full_report=HISTORICAL_NOT_REVALIDATED",journal)
         self.assertIn("sanitizedReport",journal)
         self.assertIn("ResourceProbe(context,dir,frames,committed)",CAPTURE)
-        self.assertIn("RESOURCE_HISTORY_LAST_PERSISTED_NOT_TERMINAL",CAPTURE)
+        self.assertIn("RESOURCE_HISTORY_LAST_PERSISTED_NOT_TERMINAL",PTS)
+        self.assertIn("LabDResourceLedger.append(dir,rows,row)",CAPTURE)
+        self.assertIn("LabDResourceLedger.history(dir)",CAPTURE)
+        for token in ('"hardwareFrame" to s.hardwareFrames','"hardwareNs" to s.hardwareNs',
+                      '"beforeMonoNs"','"afterElapsedNs"'):
+            self.assertIn(token,PTS)
+        for token in ("rawReceipts", "硬體 framePosition", "硬體 timestamp ns", "MONOTONIC ns"):
+            self.assertIn(token,UI)
         self.assertIn("android.os.Debug.getPss()",CAPTURE)
         self.assertIn("resources.finish(",CAPTURE)
     def test_user_tap_permissions_and_verdict_truth(self):
