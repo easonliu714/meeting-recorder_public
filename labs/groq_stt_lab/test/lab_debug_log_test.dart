@@ -18,6 +18,42 @@ Map<String,Object?> _readback()=> {
 };
 
 void main() {
+  test('repeat readback retains timestamped playback only for identical session and verified Part bytes',() async {
+    final dir=await Directory.systemTemp.createTemp('lab_d_preview_history_');
+    addTearDown(()=>dir.delete(recursive:true));
+    final j=LabDebugJournal(supportDirectory:() async=>dir);
+    final hash=List.filled(64,'a').join();
+    final report='最新真實錄音磁碟 Session 12345678-1234-1234-1234-123456789abc；'
+      '全程連續性 NOT_VERIFIED。Part 1：0–640000 樣本；1280044 B；完整 SHA256 $hash；原始 PCM 位元組一致';
+    const receipt='預聽紀錄 2026-12-01T00:00:01.000Z（歷史播放，非重新驗證）：Part 1 預聽：920 ms；已停止。實際聽感須由使用者確認。';
+    await j.saveDReport('$report\n$receipt');
+    final reopened=LabDebugJournal(supportDirectory:() async=>dir);
+    expect(await reopened.retainDPreviewEvidence(report),'$report\n$receipt');
+    final other=report.replaceFirst('12345678-','87654321-');
+    expect(await reopened.retainDPreviewEvidence(other),other);
+    final changed=report.replaceFirst(hash,List.filled(64,'b').join());
+    expect(await reopened.retainDPreviewEvidence(changed),changed);
+    final next=await reopened.retainDPreviewEvidence(report);
+    await reopened.saveDReport(next);
+    expect(await reopened.retainDPreviewEvidence(report),next);
+    expect(await reopened.exportSnapshot(fullReport:true),contains(receipt));
+  });
+  test('resource row validation rejects invalid values, chronology and false terminal claim',(){
+    const start='START ELAPSED_MS=0 FRAMES=0 PARTS=0 BATTERY_PCT=90 CHARGING=0 FREE_BYTES=2000000000 PSS_KIB=12345';
+    const periodic='PERIODIC ELAPSED_MS=60000 FRAMES=960000 PARTS=0 BATTERY_PCT=89 CHARGING=0 FREE_BYTES=1998000000 PSS_KIB=15000';
+    const recovery='RECOVERY_BOOT_CLOCK ELAPSED_MS=123456 FRAMES=0 PARTS=0 BATTERY_PCT=-1 CHARGING=-1 FREE_BYTES=-1 PSS_KIB=-1';
+    const footer='UNKNOWN_VALUE=-1; RECOVERY_FRAMES_AND_PARTS_NOT_MEASURED';
+    const text='RESOURCE_HISTORY_LAST_PERSISTED_NOT_TERMINAL\n$start\n$periodic\n$recovery\n$footer';
+    const hold='RESOURCE_HISTORY_HOLD_NOT_VERIFIED';
+    expect(LabDebugJournal.validatedDResources(text),text);
+    expect(LabDebugJournal.validatedDResources(text.replaceFirst('BATTERY_PCT=89','BATTERY_PCT=101')),hold);
+    expect(LabDebugJournal.validatedDResources(text.replaceFirst('PSS_KIB=15000','PSS_KIB=-2')),hold);
+    expect(LabDebugJournal.validatedDResources(text.replaceFirst('ELAPSED_MS=60000','ELAPSED_MS=0').replaceFirst('FRAMES=0','FRAMES=1000000')),hold);
+    expect(LabDebugJournal.validatedDResources(text.replaceFirst('LAST_PERSISTED_NOT_TERMINAL','CAPTURE_EXIT_OBSERVED')),hold);
+    expect(LabDebugJournal.validatedDResources(text.replaceFirst('PERIODIC','START')),hold);
+    expect(LabDebugJournal.validatedDResources('RESOURCE_HISTORY_ABSENT_NOT_VERIFIED\n$recovery\n$footer'),contains('ABSENT_NOT_VERIFIED'));
+    expect(LabDebugJournal.validatedDResources(null),hold);
+  });
   test('complete report survives restart and event overflow; explicit full export only',() async{
     final dir=await Directory.systemTemp.createTemp('lab_d_report_');
     addTearDown(()=>dir.delete(recursive:true));

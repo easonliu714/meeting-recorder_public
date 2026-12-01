@@ -155,6 +155,63 @@ final class LabDebugJournal {
         utf8.encode(report).length>_reportLimit||
         report.contains('\u0000'))throw StateError('LAB_D_LOG_REPORT_HOLD');
   }
+  // Preserve playback receipts across repeated readback only when the session
+  // and every verified committed Part identity match. A changed prefix must
+  // not inherit playback evidence from a different byte sequence.
+  static final _reportSession=RegExp(r'^最新真實錄音磁碟 Session ([0-9a-f-]{36})；');
+  static final _reportPart=RegExp(r'Part [1-3]：[0-9]+–[0-9]+ 樣本；[0-9]+ B；完整 SHA256 [0-9a-f]{64}；原始 PCM 位元組一致');
+  static final _previewReceipt=RegExp(r'^預聽紀錄 [0-9T:.\-Z]+（歷史播放，非重新驗證）：Part [1-3](?: 預聽：[0-9]+ ms；(?:已停止|已結束)。實際聽感須由使用者確認。|/[2-3] 接縫預聽：前 [0-9]+ 樣本；後 [0-9]+ 樣本；邊界 [0-9]+；播放 [0-9]+ 樣本。(?:已停止。|已結束。)僅代表本機播放，實際聽感須由使用者確認。)$');
+  Future<String> retainDPreviewEvidence(String report) async {
+    _checkReport(report);
+    final saved=await loadDReport();
+    if(saved==null)return report;
+    final old=saved['report']!;
+    final session=_reportSession.firstMatch(report)?.group(1);
+    if(session==null||session!=_reportSession.firstMatch(old)?.group(1))return report;
+    final parts=_reportPart.allMatches(report).map((m)=>m[0]).toList();
+    final prior=_reportPart.allMatches(old).map((m)=>m[0]).toList();
+    if(parts.isEmpty||parts.length!=prior.length||
+        List.generate(parts.length,(i)=>parts[i]==prior[i]).contains(false))return report;
+    final receipts=old.split('\n').where(_previewReceipt.hasMatch).toList();
+    final next=receipts.isEmpty?report:[report,...receipts].join('\n');
+    _checkReport(next);
+    return next;
+  }
+  /// Validate resource evidence as data, not merely an allowed character set.
+  /// A bad resource record must not hide otherwise valid audio evidence.
+  static String validatedDResources(Object? value) {
+    const hold='RESOURCE_HISTORY_HOLD_NOT_VERIFIED';
+    const footer='UNKNOWN_VALUE=-1; RECOVERY_FRAMES_AND_PARTS_NOT_MEASURED';
+    if(value is! String||value.length>32768)return hold;
+    final lines=value.split('\n');
+    if(lines.length<3||lines.length>183||lines.last!=footer)return hold;
+    final pattern=RegExp(r'^(START|PERIODIC|PART_OBSERVED|CAPTURE_EXIT_NORMAL|CAPTURE_EXIT_OTHER|RECOVERY_BOOT_CLOCK) ELAPSED_MS=([0-9]{1,12}) FRAMES=([0-9]{1,9}) PARTS=([0-3]) BATTERY_PCT=(-?[0-9]{1,3}) CHARGING=(-1|0|1) FREE_BYTES=(-?[0-9]{1,18}) PSS_KIB=(-?[0-9]{1,12})$');
+    var elapsed=-1,frames=-1,parts=-1;
+    var terminal=false;
+    final history=lines.sublist(1,lines.length-2);
+    final status=lines.first;
+    if(history.isEmpty){
+      if(!{'RESOURCE_HISTORY_ABSENT_NOT_VERIFIED',hold}.contains(status))return hold;
+    }else if(!{'RESOURCE_HISTORY_CAPTURE_EXIT_OBSERVED','RESOURCE_HISTORY_LAST_PERSISTED_NOT_TERMINAL'}.contains(status))return hold;
+    for(var i=0;i<lines.length-2;i++){
+      final recovery=i==history.length;
+      final m=pattern.firstMatch(recovery?lines[lines.length-2]:history[i]);
+      if(m==null)return hold;
+      final kind=m[1]!;
+      final n=List.generate(7,(j)=>int.parse(m[j+2]!));
+      if(n[1]>144000000||n[3]< -1||n[3]>100||n[5]< -1||n[6]< -1||n[6]==0)return hold;
+      if(recovery){
+        if(kind!='RECOVERY_BOOT_CLOCK'||n[1]!=0||n[2]!=0)return hold;
+      }else{
+        if((i==0)!=(kind=='START')||kind=='RECOVERY_BOOT_CLOCK'||terminal||
+            n[0]<elapsed||n[1]<frames||n[2]<parts)return hold;
+        elapsed=n[0];frames=n[1];parts=n[2];
+        terminal=kind.startsWith('CAPTURE_EXIT_');
+      }
+    }
+    if(history.isNotEmpty&&terminal!=(status=='RESOURCE_HISTORY_CAPTURE_EXIT_OBSERVED'))return hold;
+    return value;
+  }
   Future<void> saveDReport(String report,{String? observedAt}) async {
     _checkReport(report);
     final target=await _reportFile();

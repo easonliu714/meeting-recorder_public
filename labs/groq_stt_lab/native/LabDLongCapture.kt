@@ -286,11 +286,13 @@ private class ResourceProbe(private val context:Context,private val dir:File,
     private fun persist(kind:String){
         check(rows.size<180)
         val row=sample(context,dir,kind,SystemClock.elapsedRealtime()-start,frames.get(),committed.get())
-        val text=(rows+row).joinToString("\n")+"\n"
+        val body=(rows+row).joinToString("\n")+"\n"
+        val text=body+"SHA256="+digest(body)+"\n"
         val tmp=File(dir,"resource_probe_v1.tmp")
         FileOutputStream(tmp).use{it.write(text.toByteArray(Charsets.US_ASCII));it.fd.sync()}
         Files.move(tmp.toPath(),File(dir,"resource_probe_v1.txt").toPath(),
             StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING)
+        check(File(dir,"resource_probe_v1.txt").readText(Charsets.US_ASCII)==text)
         rows.add(row)
     }
     fun begin(){
@@ -321,6 +323,8 @@ private class ResourceProbe(private val context:Context,private val dir:File,
         try{thread?.join(3000)}catch(_:InterruptedException){Thread.currentThread().interrupt()}
     }
     companion object {
+        private fun digest(body:String):String=java.security.MessageDigest.getInstance("SHA-256")
+            .digest(body.toByteArray(Charsets.US_ASCII)).joinToString(""){"%02x".format(it.toInt() and 255)}
         private fun sample(context:Context,dir:File,kind:String,elapsed:Long,frames:Int,parts:Int):String{
             val battery=try{context.getSystemService(android.os.BatteryManager::class.java)
                 ?.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY)
@@ -338,8 +342,11 @@ private class ResourceProbe(private val context:Context,private val dir:File,
                 if(!target.exists()) "RESOURCE_HISTORY_ABSENT_NOT_VERIFIED"
                 else {
                     check(Files.isRegularFile(target.toPath(),LinkOption.NOFOLLOW_LINKS)&&target.length() in 1L..30000L)
-                    val lines=target.readLines(Charsets.US_ASCII)
-                    check(lines.size in 1..180&&lines.first().startsWith("START ")&&lines.all{row.matches(it)})
+                    val stored=target.readLines(Charsets.US_ASCII)
+                    check(stored.size in 2..181)
+                    val lines=stored.dropLast(1)
+                    check(stored.last()=="SHA256="+digest(lines.joinToString("\n")+"\n"))
+                    check(lines.first().startsWith("START ")&&lines.all{row.matches(it)})
                     val terminal=lines.last().startsWith("CAPTURE_EXIT_")
                     (if(terminal)"RESOURCE_HISTORY_CAPTURE_EXIT_OBSERVED" else "RESOURCE_HISTORY_LAST_PERSISTED_NOT_TERMINAL")+"\n"+lines.joinToString("\n")
                 }

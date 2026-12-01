@@ -32,7 +32,8 @@ class _LabDLongPanelState extends State<LabDLongPanel> with WidgetsBindingObserv
   }
   Future<void> _appendEvidence(String line) async {
     if(_readback.isEmpty||_historical)throw StateError('LAB_D_LOG_REPORT_HOLD');
-    final next='$_readback\n$line';
+    final stamp=DateTime.now().toUtc().toIso8601String();
+    final next='$_readback\n預聽紀錄 $stamp（歷史播放，非重新驗證）：$line';
     await widget.debug.saveDReport(next,observedAt:_reportStamp);
     if(mounted)setState(()=>_readback=next);
   }
@@ -335,11 +336,8 @@ class _LabDLongPanelState extends State<LabDLongPanel> with WidgetsBindingObserv
         'prefix_state':prefixState,'prefix_matched':prefixMatched,'prefix_missing':prefixMissing,
         'pts_continuity':'NOT_VERIFIED'
       };
-      final resource=p?['resourceReport'];
-      if(resource is! String||resource.length>32768||!RegExp(r'^[A-Z0-9_=; :\-\n]+$').hasMatch(resource)){
-        throw StateError('LAB_D_RESOURCE_REPORT_HOLD');
-      }
-      final report=
+      final resource=LabDebugJournal.validatedDResources(p?['resourceReport']);
+      var report=
         '最新真實錄音磁碟 Session $session；'
         '跨程序來源身分：NOT_VERIFIED。錄音來源本機綁定：$provenance。'
         '狀態 $status；提交 '+lines.length.toString()+' 段；'
@@ -365,6 +363,7 @@ class _LabDLongPanelState extends State<LabDLongPanel> with WidgetsBindingObserv
         'PTS 單調與 Part 連續不證明聲學無掉幀。'
         '未提交資料不補零、重送、覆寫；不自動續錄。\n資源取樣（PSS KiB；可用空間 bytes；elapsed ms；PCM frames）：\n'+resource;
       final stamp=DateTime.now().toUtc().toIso8601String();
+      report=await widget.debug.retainDPreviewEvidence(report);
       await widget.debug.saveDReport(report,observedAt:stamp);
       if(mounted)setState((){
         _readback=report;_reportStamp=stamp;_historical=false;_report='完整核對報告已儲存。';
@@ -383,7 +382,7 @@ class _LabDLongPanelState extends State<LabDLongPanel> with WidgetsBindingObserv
       final p=await api.invokeMapMethod<String,dynamic>('labDLongPreview',
         {'session':session,'index':index,'sha256':sha});
       final ms=p?['positionMs'],stopped=p?['stopped'];
-      if(p?['index']!=index||ms is! int||ms<0||stopped is! bool){
+      if(p?['index']!=index||ms is! int||ms<0||ms>12000||stopped is! bool){
         throw StateError('LAB_D_LONG_PLAYBACK_HOLD');
       }
       widget.debug.record('LAB_D_LONG_PREVIEW_RESULT',{'index':index,'position_ms':ms,'stopped':stopped});
