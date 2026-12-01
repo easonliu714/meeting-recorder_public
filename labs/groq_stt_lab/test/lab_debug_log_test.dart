@@ -18,6 +18,32 @@ Map<String,Object?> _readback()=> {
 };
 
 void main() {
+  test('complete report survives restart and event overflow; explicit full export only',() async{
+    final dir=await Directory.systemTemp.createTemp('lab_d_report_');
+    addTearDown(()=>dir.delete(recursive:true));
+    final journal=LabDebugJournal(supportDirectory:() async=>dir);
+    final hash=List.filled(64,'a').join();
+    const session='12345678-1234-1234-1234-123456789abc';
+    final report='最新真實錄音磁碟 Session $session；全程連續性 NOT_VERIFIED。'
+      'Part 1 SHA256 $hash；PTS 318–80638；邊界 57600000；'
+      'Part 3 未提交尾段 SHA256 $hash；資源取樣 START PSS_KIB=123';
+    await journal.saveDReport(report);
+    for(var i=0;i<400;i++){journal.record('TEST_EVENT',{'index':i});}
+    final reopened=LabDebugJournal(supportDirectory:() async=>dir);
+    expect((await reopened.loadDReport())!['report'],report);
+    final full=await reopened.exportSnapshot(fullReport:true);
+    expect(full,contains(report));
+    expect(full,await reopened.exportSnapshot(fullReport:true));
+    final safe=await reopened.exportSnapshot();
+    expect(safe,contains('PTS 318–80638'));
+    expect(safe,isNot(contains(hash)));
+    expect(safe,isNot(contains(session)));
+    await expectLater(journal.saveDReport(report+List.filled(270000,'x').join()),throwsStateError);
+    expect((await reopened.loadDReport())!['report'],report);
+    final file=File('${dir.path}/gate_d_full_report_v1.json');
+    await file.writeAsString('{}');
+    expect(await reopened.exportSnapshot(fullReport:true),contains('gate_d_full_report=HOLD_NOT_VERIFIED'));
+  });
   test('Gate D history persists across journal instances without fresh proof', () async {
     final dir=await Directory.systemTemp.createTemp('lab_d_log_test_');
     addTearDown(()=>dir.delete(recursive:true));
@@ -79,7 +105,7 @@ void main() {
   });
 
   test('exported filename is derived from actual APK identity', () {
-    expect(LabBuildInfo.exportNameStem, 'groq_lab_v0_4_44_build49');
+    expect(LabBuildInfo.exportNameStem, 'groq_lab_v0_4_45_build50');
   });
 
   test('exported diagnostic is versioned, bounded and never includes paths', () {
@@ -89,9 +115,9 @@ void main() {
     journal.record('SOURCE_PROBE_HOLD',
         {'code': 'LAB_AUDIO_UNSUPPORTED_CODEC', 'token': 'Bearer secret'});
     final text = journal.snapshot();
-    expect(text, contains('build_version=0.4.44+49'));
+    expect(text, contains('build_version=0.4.45+50'));
     expect(text, contains('source_commit='));
-    expect(text, contains('app_id=com.example.meeting_recorder.public_lab_v49.groq_stt_lab'));
+    expect(text, contains('app_id=com.example.meeting_recorder.public_lab_v50.groq_stt_lab'));
     expect(text, contains('SOURCE_PROBE_OK'));
     expect(text, contains('code=LAB_AUDIO_UNSUPPORTED_CODEC'));
     expect(text, contains('path=REDACTED'));

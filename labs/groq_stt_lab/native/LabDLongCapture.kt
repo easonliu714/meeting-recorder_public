@@ -1,4 +1,4 @@
-package com.example.meeting_recorder.public_lab_v49.groq_stt_lab
+package com.example.meeting_recorder.public_lab_v50.groq_stt_lab
 
 import android.content.Context
 import android.media.AudioFormat
@@ -99,7 +99,7 @@ internal object LabDLongCapture {
         check(dir.isDirectory && dir.absoluteFile==dir.canonicalFile){"LAB_D_LONG_POINTER_HOLD"}
         val result=snapshot(dir,UUID.fromString(name),true)
         check(pointer.readText(Charsets.US_ASCII)==name){"LAB_D_LONG_POINTER_HOLD"}
-        return result
+        return result + ("resourceReport" to ResourceProbe.report(context,dir))
     }
     /** A bounded in-memory window; only the explicit latest session and two committed parts. */
     fun boundaryClip(context:Context,session:String,index:Int,leftSha:String,rightSha:String):LabMultiPartProof.BoundaryClip {
@@ -174,6 +174,7 @@ internal object LabDLongCapture {
                 }
             } catch(e:Exception){diskError.set(e)}
         }
+        val resources=ResourceProbe(context,dir,frames,committed)
         var captureError:Exception?=null
         var workerStarted=false
         try {
@@ -186,6 +187,7 @@ internal object LabDLongCapture {
                 "LAB_D_LONG_START_HOLD"
             }
             worker.start();workerStarted=true
+            resources.begin()
             val start=SystemClock.elapsedRealtimeNanos()
             val buffer=ByteArray(4096)
             var total=0
@@ -262,10 +264,88 @@ internal object LabDLongCapture {
                 }
             }
         }
+        resources.finish(normal.get()&&diskError.get()==null&&captureError==null)
         diskError.get()?.let{throw it}
         captureError?.let{throw it}
         // The disk worker has joined. Seal only a verified, completed prefix;
         // a failed publication never promotes the tail or rewrites originals.
         return snapshot(dir,id,verifyOriginal=true,sealManifest=normal.get())
+    }
+}
+
+
+// Independent low-frequency telemetry; never block or write on the microphone
+// loop. Values are observations, not proof of uninterrupted capture.
+private class ResourceProbe(private val context:Context,private val dir:File,
+    private val frames:AtomicInteger,private val committed:AtomicInteger){
+    private val done=AtomicBoolean(false)
+    private val normal=AtomicBoolean(false)
+    private var thread:Thread?=null
+    private val rows=mutableListOf<String>()
+    private val start=SystemClock.elapsedRealtime()
+    private fun persist(kind:String){
+        check(rows.size<180)
+        val row=sample(context,dir,kind,SystemClock.elapsedRealtime()-start,frames.get(),committed.get())
+        val text=(rows+row).joinToString("\n")+"\n"
+        val tmp=File(dir,"resource_probe_v1.tmp")
+        FileOutputStream(tmp).use{it.write(text.toByteArray(Charsets.US_ASCII));it.fd.sync()}
+        Files.move(tmp.toPath(),File(dir,"resource_probe_v1.txt").toPath(),
+            StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING)
+        rows.add(row)
+    }
+    fun begin(){
+        thread=Thread {
+            try{
+                persist("START")
+                var last=SystemClock.elapsedRealtime()
+                var parts=committed.get()
+                while(!done.get()){
+                    Thread.sleep(250)
+                    if(done.get())break
+                    val now=SystemClock.elapsedRealtime()
+                    val current=committed.get()
+                    if(current!=parts||now-last>=60000L){
+                        persist(if(current!=parts)"PART_OBSERVED" else "PERIODIC")
+                        last=now;parts=current
+                    }
+                }
+                persist(if(normal.get())"CAPTURE_EXIT_NORMAL" else "CAPTURE_EXIT_OTHER")
+            }catch(_:Exception){
+                // Last successfully persisted sample remains available.
+                // No fabricated terminal observation or impact on capture.
+            }
+        }.also{it.isDaemon=true;it.start()}
+    }
+    fun finish(completed:Boolean){
+        normal.set(completed);done.set(true)
+        try{thread?.join(3000)}catch(_:InterruptedException){Thread.currentThread().interrupt()}
+    }
+    companion object {
+        private fun sample(context:Context,dir:File,kind:String,elapsed:Long,frames:Int,parts:Int):String{
+            val battery=try{context.getSystemService(android.os.BatteryManager::class.java)
+                ?.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY)
+                ?.takeIf{it in 0..100}?:-1}catch(_:Exception){-1}
+            val charging=try{context.getSystemService(android.os.BatteryManager::class.java)
+                ?.isCharging?.let{if(it)1 else 0}?:-1}catch(_:Exception){-1}
+            val space=try{dir.usableSpace.takeIf{it>0}?:-1L}catch(_:Exception){-1L}
+            val pss=try{android.os.Debug.getPss().takeIf{it>0}?:-1L}catch(_:Exception){-1L}
+            return "$kind ELAPSED_MS=$elapsed FRAMES=$frames PARTS=$parts BATTERY_PCT=$battery CHARGING=$charging FREE_BYTES=$space PSS_KIB=$pss"
+        }
+        private val row=Regex("^(START|PERIODIC|PART_OBSERVED|CAPTURE_EXIT_NORMAL|CAPTURE_EXIT_OTHER) ELAPSED_MS=[0-9]{1,12} FRAMES=[0-9]{1,9} PARTS=[0-3] BATTERY_PCT=-?[0-9]{1,3} CHARGING=(-1|0|1) FREE_BYTES=-?[0-9]{1,18} PSS_KIB=-?[0-9]{1,12}$")
+        fun report(context:Context,dir:File):String{
+            val target=File(dir,"resource_probe_v1.txt")
+            val history=try{
+                if(!target.exists()) "RESOURCE_HISTORY_ABSENT_NOT_VERIFIED"
+                else {
+                    check(Files.isRegularFile(target.toPath(),LinkOption.NOFOLLOW_LINKS)&&target.length() in 1L..30000L)
+                    val lines=target.readLines(Charsets.US_ASCII)
+                    check(lines.size in 1..180&&lines.first().startsWith("START ")&&lines.all{row.matches(it)})
+                    val terminal=lines.last().startsWith("CAPTURE_EXIT_")
+                    (if(terminal)"RESOURCE_HISTORY_CAPTURE_EXIT_OBSERVED" else "RESOURCE_HISTORY_LAST_PERSISTED_NOT_TERMINAL")+"\n"+lines.joinToString("\n")
+                }
+            }catch(_:Exception){"RESOURCE_HISTORY_HOLD_NOT_VERIFIED"}
+            return history+"\n"+sample(context,dir,"RECOVERY_BOOT_CLOCK",SystemClock.elapsedRealtime(),0,0)+
+                "\nUNKNOWN_VALUE=-1; RECOVERY_FRAMES_AND_PARTS_NOT_MEASURED"
+        }
     }
 }

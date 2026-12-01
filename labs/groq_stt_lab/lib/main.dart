@@ -1069,10 +1069,10 @@ class _GroqLabHomeState extends State<GroqLabHome> with WidgetsBindingObserver {
     setState(() {});
   }
 
-  Future<void> _exportDebugLog() async {
+  Future<void> _exportDebugLog({bool fullReport=false}) async {
     if (_busy) return;
     try {
-      await _debug.export();
+      await _debug.export(fullReport:fullReport);
       if (mounted) setState(() => _status = '已開啟診斷紀錄分享視窗。'
           ' 請選擇儲存到檔案；分享前可自行檢閱內容。');
     } catch (_) {
@@ -1118,11 +1118,17 @@ class _GroqLabHomeState extends State<GroqLabHome> with WidgetsBindingObserver {
               ),
             OutlinedButton.icon(
               key: const Key('export-debug-log'),
-              onPressed: _busy ? null : _exportDebugLog,
+              onPressed: _busy ? null : () => _exportDebugLog(),
               icon: const Icon(Icons.bug_report_outlined),
               label: const Text('匯出脫敏 Debug Log'),
             ),
-            const Text('診斷紀錄只包含版次、Commit、事件代碼、'
+            OutlinedButton.icon(
+              onPressed: _busy ? null : () => _exportDebugLog(fullReport:true),
+              icon: const Icon(Icons.description_outlined),
+              label: const Text('匯出完整診斷 Log（含 Session／完整 SHA256）'),
+            ),
+            const Text('完整模式包含本機核對報告及完整識別；脫敏模式保留明細但遮蔽識別。'),
+            const Text('診斷紀錄包含版次、Commit、事件代碼及完整核對數值、'
                 ' 檔案大小、SHA 前 12 碼與切檔時間；不包含原始音檔、'
                 ' 檔名／路徑、逐字稿或 API Key。匯出僅在您按鈕後發生。'),
             if (_busy) const LinearProgressIndicator(),

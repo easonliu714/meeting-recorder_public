@@ -125,11 +125,11 @@ class DLongContracts(unittest.TestCase):
             self.assertIn(token,proof)
         self.assertIn("inspectTail(parts.size,PART_LIMIT,proof?.finished==true)",CAPTURE)
         self.assertIn("未提交尾段唯讀證據",UI)
-        for token in ('Future<void> _recover()', 'recordDReadback({', 'final tailLine='):
+        for token in ('Future<void> _recover()', 'recordDReadback(summary)', 'final tailLine='):
             self.assertEqual(UI.count(token),1)
         self.assertIn("'tail_state':tailState",UI)
         self.assertIn("'tail_wav_bytes':tailWav",UI)
-        payload=UI.split("recordDReadback({",1)[1].split("});",1)[0]
+        payload=UI.split("final summary=<String,Object?>{",1)[1].split("};",1)[0]
         self.assertNotIn("rawSha",payload)
         self.assertNotIn("wavSha",payload)
     def test_sealed_wav_preview_is_local_and_requires_verified_receipt(self):
@@ -158,6 +158,17 @@ class DLongContracts(unittest.TestCase):
         self.assertIn("track.release()",ACTIVITY)
         self.assertIn("唯讀接縫預聽 Part",UI)
         self.assertIn("LAB_D_LONG_BOUNDARY_PREVIEW_RESULT",UI)
+    def test_full_report_and_resource_capture_are_separate_from_live_status(self):
+        journal=(LAB/"lib/lab_debug_log.dart").read_text()
+        self.assertIn("saveDReport(report,observedAt:stamp)",UI)
+        self.assertIn("SelectableText(_readback",UI)
+        self.assertNotIn("_readback=",UI.split("Future<void> _refresh()",1)[1].split("Future<void> _prompt()",1)[0])
+        self.assertIn("gate_d_full_report=HISTORICAL_NOT_REVALIDATED",journal)
+        self.assertIn("sanitizedReport",journal)
+        self.assertIn("ResourceProbe(context,dir,frames,committed)",CAPTURE)
+        self.assertIn("RESOURCE_HISTORY_LAST_PERSISTED_NOT_TERMINAL",CAPTURE)
+        self.assertIn("android.os.Debug.getPss()",CAPTURE)
+        self.assertIn("resources.finish(",CAPTURE)
     def test_user_tap_permissions_and_verdict_truth(self):
         for token in ('"labDLongStart"','"labDLongStop"','"labDLongStatus"',
                       '"labDLongRecover"','"labDLongContinue"','"labDLongEnd"',

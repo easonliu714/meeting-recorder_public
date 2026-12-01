@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'package:crypto/crypto.dart';
 
 import 'package:path_provider/path_provider.dart';
 import 'package:flutter/services.dart';
@@ -8,9 +9,9 @@ import 'package:share_plus/share_plus.dart';
 /// Stable build identity shown to Owner and embedded in every exported log.
 final class LabBuildInfo {
   const LabBuildInfo._();
-  static const versionName = '0.4.44';
-  static const versionCode = 49;
-  static const applicationId = 'com.example.meeting_recorder.public_lab_v49.groq_stt_lab';
+  static const versionName = '0.4.45';
+  static const versionCode = 50;
+  static const applicationId = 'com.example.meeting_recorder.public_lab_v50.groq_stt_lab';
   static const sourceSha = String.fromEnvironment('LAB_BUILD_SHA', defaultValue: 'UNPINNED_LOCAL');
   static String get exportNameStem =>
       'groq_lab_v' + versionName.replaceAll('.', '_') +
@@ -137,9 +138,76 @@ final class LabDebugJournal {
       return ['gate_d_readback_history=HOLD_NOT_VERIFIED'];
     }
   }
-  Future<String> exportSnapshot() async {
+  // Store the exact validated report rendered by the panel, separately from
+  // the bounded event journal. Full identifiers require explicit export.
+  static const _reportName='gate_d_full_report_v1.json';
+  static const _reportLimit=262144;
+  Future<File> _reportFile() async {
+    final root=await _supportDirectory();
+    return File('${root.path}${Platform.pathSeparator}$_reportName');
+  }
+  static String sanitizedReport(String report)=>report
+      .replaceAllMapped(RegExp(r'\b[0-9a-f]{64}\b'),(m)=>m[0]!.substring(0,12)+'[SHA256_REDACTED]')
+      .replaceAll(RegExp(r'\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b'),'[SESSION_REDACTED]');
+  static void _checkReport(String report){
+    if(!report.startsWith('最新真實錄音磁碟 Session ')||
+        !report.contains('全程連續性 NOT_VERIFIED')||
+        utf8.encode(report).length>_reportLimit||
+        report.contains('\u0000'))throw StateError('LAB_D_LOG_REPORT_HOLD');
+  }
+  Future<void> saveDReport(String report,{String? observedAt}) async {
+    _checkReport(report);
+    final target=await _reportFile();
+    await target.parent.create(recursive:true);
+    final temp=await target.parent.createTemp('gate_d_report_write_');
+    try{
+      final body=jsonEncode({'schema':1,'build':LabBuildInfo.display,
+        'source_commit':LabBuildInfo.sourceSha,
+        'observed_at':observedAt??DateTime.now().toUtc().toIso8601String(),
+        'report':report});
+      final payload=jsonEncode({'body':body,'sha256':sha256.convert(utf8.encode(body)).toString()});
+      final draft=File('${temp.path}${Platform.pathSeparator}report.json');
+      await draft.writeAsString(payload,flush:true);
+      await draft.rename(target.path);
+      if(await target.readAsString()!=payload)throw StateError('LAB_D_LOG_REPORT_WRITE_HOLD');
+    }finally{await temp.delete(recursive:true);}
+  }
+  Future<Map<String,String>?> loadDReport() async {
+    final target=await _reportFile();
+    final type=await FileSystemEntity.type(target.path,followLinks:false);
+    if(type==FileSystemEntityType.notFound)return null;
+    if(type!=FileSystemEntityType.file||await target.length()>_reportLimit*4)
+      throw StateError('LAB_D_LOG_REPORT_HOLD');
+    final envelope=jsonDecode(await target.readAsString());
+    if(envelope is! Map||envelope.length!=2||envelope['body'] is! String||
+        envelope['sha256']!=sha256.convert(utf8.encode(envelope['body'] as String)).toString())
+      throw StateError('LAB_D_LOG_REPORT_HOLD');
+    final data=jsonDecode(envelope['body'] as String);
+    if(data is! Map||data.length!=5||data['schema']!=1||data['build']!=LabBuildInfo.display||
+        data['source_commit']!=LabBuildInfo.sourceSha||data['report'] is! String||
+        data['observed_at'] is! String)throw StateError('LAB_D_LOG_REPORT_HOLD');
+    final stamp=DateTime.parse(data['observed_at'] as String);
+    if(!stamp.isUtc||stamp.toIso8601String()!=data['observed_at'])
+      throw StateError('LAB_D_LOG_REPORT_HOLD');
+    _checkReport(data['report'] as String);
+    return {'report':data['report'] as String,'observed_at':data['observed_at'] as String};
+  }
+  Future<String> exportSnapshot({bool fullReport=false}) async {
     final historical=await _historicalReadback();
-    return snapshot(historical:historical);
+    final details=<String>[];
+    try{
+      final saved=await loadDReport();
+      if(saved==null){details.add('gate_d_full_report=ABSENT_NOT_VERIFIED');}
+      else {
+        details.addAll(['gate_d_full_report=HISTORICAL_NOT_REVALIDATED',
+          'report_observed_at=${saved['observed_at']}',
+          'report_mode=${fullReport?"FULL_USER_REQUESTED":"SANITIZED"}',
+          'BEGIN_GATE_D_REPORT',
+          fullReport?saved['report']!:sanitizedReport(saved['report']!),
+          'END_GATE_D_REPORT']);
+      }
+    }catch(_){details.add('gate_d_full_report=HOLD_NOT_VERIFIED');}
+    return snapshot(historical:[...historical,...details]);
   }
   static const maxEvents = 350;
   static final _code = RegExp(r'^[A-Z][A-Z0-9_]{1,63}$');
@@ -192,14 +260,14 @@ final class LabDebugJournal {
   ].join('\n');
 
   /// User-initiated Android share sheet. No automated transfer or HTTP.
-  Future<void> export() async {
+  Future<void> export({bool fullReport=false}) async {
     record('LOG_EXPORT_REQUESTED');
     final root = await _supportDirectory();
     final dir = Directory('${root.path}${Platform.pathSeparator}groq_lab_debug_exports');
     await dir.create(recursive: true);
     final stamp = DateTime.now().toUtc().millisecondsSinceEpoch;
     final output = File('${dir.path}${Platform.pathSeparator}${LabBuildInfo.exportNameStem}_$stamp.log');
-    await output.writeAsString(await exportSnapshot(), encoding: utf8, flush: true);
+    await output.writeAsString(await exportSnapshot(fullReport:fullReport), encoding: utf8, flush: true);
     await Share.shareXFiles([XFile(output.path, mimeType: 'text/plain')],
         subject: 'Groq Lab v${LabBuildInfo.versionName}+${LabBuildInfo.versionCode} diagnostic log');
   }

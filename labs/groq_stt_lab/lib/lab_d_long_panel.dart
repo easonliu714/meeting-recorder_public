@@ -20,7 +20,23 @@ class _LabDLongPanelState extends State<LabDLongPanel> with WidgetsBindingObserv
   final _verifiedShas=<int,String>{};
   bool _previewing=false;
   String _report='尚未開始真實 60／120 分鐘錄音。';
-  @override void initState(){super.initState();WidgetsBinding.instance.addObserver(this);unawaited(_refresh());}
+  String _readback='', _reportStamp='';
+  bool _historical=true;
+  Future<void> _restoreReport() async {
+    try{
+      final saved=await widget.debug.loadDReport();
+      if(mounted&&!_busy&&_readback.isEmpty&&saved!=null)setState((){
+        _readback=saved['report']!;_reportStamp=saved['observed_at']!;_historical=true;
+      });
+    }catch(e){if(mounted&&!_busy)_failure(e);}
+  }
+  Future<void> _appendEvidence(String line) async {
+    if(_readback.isEmpty||_historical)throw StateError('LAB_D_LOG_REPORT_HOLD');
+    final next='$_readback\n$line';
+    await widget.debug.saveDReport(next,observedAt:_reportStamp);
+    if(mounted)setState(()=>_readback=next);
+  }
+  @override void initState(){super.initState();WidgetsBinding.instance.addObserver(this);unawaited(_refresh());unawaited(_restoreReport());}
   @override void dispose(){WidgetsBinding.instance.removeObserver(this);_timer?.cancel();super.dispose();}
   @override void didChangeAppLifecycleState(AppLifecycleState s) {
     _visible=s==AppLifecycleState.resumed;
@@ -34,7 +50,7 @@ class _LabDLongPanelState extends State<LabDLongPanel> with WidgetsBindingObserv
       if(p?['longMode']!=true)throw StateError('LAB_D_LONG_START_HOLD');
       widget.debug.record('LAB_D_LONG_START',{'max_minutes':150,'part_minutes':60});
       if(mounted)setState((){
-        _running=true;_phase='ARMED';
+        _running=true;_phase='ARMED';_historical=true;
         _report='真實錄音已開始。第 60 分鐘只查狀態，不停止錄音；'
           '第 120 分鐘提醒後可繼續，最長 150 分鐘。';
       });
@@ -304,8 +320,8 @@ class _LabDLongPanelState extends State<LabDLongPanel> with WidgetsBindingObserv
         ?(observations.last['state']=='BOUNDED_OBSERVATION_NOT_GAP_FREE'
           ?'ENDPOINT_BOUNDED_NOT_GAP_FREE':'ENDPOINT_OBSERVED_NOT_VERIFIED')
         :'ENDPOINT_NOT_VERIFIED';
-      // Persist only the already validated, allowlisted diagnostic summary.
-      await widget.debug.recordDReadback({
+      // Preserve the validated aggregate summary for compatibility.
+      final summary=<String,Object?>{
         'readback_status':status,
         'parts':lines.length,'frames':last,'tail_bytes_uncommitted':tail,
         'tail_state':tailState,'tail_wav_bytes':tailWav,
@@ -318,8 +334,12 @@ class _LabDLongPanelState extends State<LabDLongPanel> with WidgetsBindingObserv
         'manifest_state':manifest,
         'prefix_state':prefixState,'prefix_matched':prefixMatched,'prefix_missing':prefixMissing,
         'pts_continuity':'NOT_VERIFIED'
-      });
-      if(mounted)setState((){_verifiedSession=session;_verifiedShas.addAll(hashes);_report=
+      };
+      final resource=p?['resourceReport'];
+      if(resource is! String||resource.length>32768||!RegExp(r'^[A-Z0-9_=; :\-\n]+$').hasMatch(resource)){
+        throw StateError('LAB_D_RESOURCE_REPORT_HOLD');
+      }
+      final report=
         '最新真實錄音磁碟 Session $session；'
         '跨程序來源身分：NOT_VERIFIED。錄音來源本機綁定：$provenance。'
         '狀態 $status；提交 '+lines.length.toString()+' 段；'
@@ -343,7 +363,12 @@ class _LabDLongPanelState extends State<LabDLongPanel> with WidgetsBindingObserv
         +(boundaryLines.isEmpty?'無內部邊界':boundaryLines.join('\n'))
         +'。硬體時計與 elapsedRealtime 觀測間隔分開呈現。'
         'PTS 單調與 Part 連續不證明聲學無掉幀。'
-        '未提交資料不補零、重送、覆寫；不自動續錄。';});
+        '未提交資料不補零、重送、覆寫；不自動續錄。\n資源取樣（PSS KiB；可用空間 bytes；elapsed ms；PCM frames）：\n'+resource;
+      final stamp=DateTime.now().toUtc().toIso8601String();
+      await widget.debug.saveDReport(report,observedAt:stamp);
+      await widget.debug.recordDReadback(summary);
+      if(mounted)setState((){_verifiedSession=session;_verifiedShas.addAll(hashes);
+        _readback=report;_reportStamp=stamp;_historical=false;_report='完整核對報告已儲存。';});
     }catch(e){_failure(e);}finally{if(mounted)setState(()=>_busy=false);}
   }
   Future<void> _preview(int index)async{
@@ -358,7 +383,7 @@ class _LabDLongPanelState extends State<LabDLongPanel> with WidgetsBindingObserv
         throw StateError('LAB_D_LONG_PLAYBACK_HOLD');
       }
       widget.debug.record('LAB_D_LONG_PREVIEW_RESULT',{'index':index,'position_ms':ms,'stopped':stopped});
-      if(mounted)setState(()=>_report+='\nPart $index 預聽：$ms ms；'
+      await _appendEvidence('Part $index 預聽：$ms ms；'
         +(stopped?'已停止':'已結束')+'。實際聽感須由使用者確認。');
     }catch(e){_failure(e);}finally{if(mounted)setState((){_busy=false;_previewing=false;});}
   }
@@ -379,7 +404,7 @@ class _LabDLongPanelState extends State<LabDLongPanel> with WidgetsBindingObserv
       widget.debug.record('LAB_D_LONG_BOUNDARY_PREVIEW_RESULT',{
         'index':index,'boundary_frames':f,'left_frames':a,'right_frames':b,
         'rendered_frames':n,'stopped':stopped});
-      if(mounted)setState(()=>_report+='\nPart $index/${index+1} 接縫預聽：'
+      await _appendEvidence('Part $index/${index+1} 接縫預聽：'
         '前 $a 樣本；後 $b 樣本；邊界 $f；播放 $n 樣本。'
         +(stopped?'已停止。':'已結束。')+'僅代表本機播放，實際聽感須由使用者確認。');
     }catch(e){_failure(e);}finally{if(mounted)setState((){_busy=false;_previewing=false;});}
@@ -427,5 +452,10 @@ class _LabDLongPanelState extends State<LabDLongPanel> with WidgetsBindingObserv
         child:Text('唯讀接縫預聽 Part $index/${index+1}（前後各最多 5 秒）')),
     if(_previewing) OutlinedButton(onPressed:_stopPreview,child:const Text('停止預聽')),
     Text(_report),
+    if(_readback.isNotEmpty)...[
+      Text(_historical?'歷史核對報告（未重新驗證）':'最近完整核對報告'),
+      Text('核對時間：$_reportStamp'),
+      SelectableText(_readback,key:const Key('gate-d-durable-report')),
+    ],
   ]);
 }
