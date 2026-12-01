@@ -25,7 +25,7 @@ class _LabDLongPanelState extends State<LabDLongPanel> with WidgetsBindingObserv
   Future<void> _restoreReport() async {
     try{
       final saved=await widget.debug.loadDReport();
-      if(mounted&&!_busy&&_readback.isEmpty&&saved!=null)setState((){
+      if(mounted&&_readback.isEmpty&&saved!=null)setState((){
         _readback=saved['report']!;_reportStamp=saved['observed_at']!;_historical=true;
       });
     }catch(e){if(mounted&&!_busy)_failure(e);}
@@ -134,7 +134,7 @@ class _LabDLongPanelState extends State<LabDLongPanel> with WidgetsBindingObserv
   Future<void> _recover()async{
     if(_busy||_running)return;
     setState((){
-      _busy=true;
+      _busy=true;_historical=true;
       _verifiedSession=null;_verifiedShas.clear();
       _report='正在對每段實體 WAV 重新校驗 SHA256，大檔案讀回可能較久。';
     });
@@ -349,7 +349,7 @@ class _LabDLongPanelState extends State<LabDLongPanel> with WidgetsBindingObserv
         '封存末端 PTS：$endpointState。'
         '本機封存證據清冊：$manifest。非跨程序來源認證。'
         '已提交 Part 持久化檢查點：$prefixState；符合 $prefixMatched 段；缺少 $prefixMissing 段。'
-        '診斷讀回摘要：已儲存；匯出歷史證據不代表重新核對。'
+        '診斷讀回證據：匯出歷史證據不代表重新核對。'
         '60 分鐘兩側硬體取樣：'+(cross?'已觀察':'未證實')+'。'
         +lines.join('；')
         +'。PTS 同時基取樣證據：'
@@ -366,9 +366,13 @@ class _LabDLongPanelState extends State<LabDLongPanel> with WidgetsBindingObserv
         '未提交資料不補零、重送、覆寫；不自動續錄。\n資源取樣（PSS KiB；可用空間 bytes；elapsed ms；PCM frames）：\n'+resource;
       final stamp=DateTime.now().toUtc().toIso8601String();
       await widget.debug.saveDReport(report,observedAt:stamp);
-      await widget.debug.recordDReadback(summary);
-      if(mounted)setState((){_verifiedSession=session;_verifiedShas.addAll(hashes);
-        _readback=report;_reportStamp=stamp;_historical=false;_report='完整核對報告已儲存。';});
+      if(mounted)setState((){
+        _readback=report;_reportStamp=stamp;_historical=false;_report='完整核對報告已儲存。';
+      });
+      // Both files carry the same observation timestamp. If the secondary
+      // summary write fails, the durable full report remains visible.
+      await widget.debug.recordDReadback(summary,observedAt:stamp);
+      if(mounted)setState((){_verifiedSession=session;_verifiedShas.addAll(hashes);});
     }catch(e){_failure(e);}finally{if(mounted)setState(()=>_busy=false);}
   }
   Future<void> _preview(int index)async{

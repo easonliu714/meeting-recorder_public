@@ -5,8 +5,10 @@ import 'package:groq_stt_lab/main.dart';
 void main() {
   testWidgets('Free cooldown UAT is explicit MOCK, never provider upload', (tester) async {
     await tester.pumpWidget(const GroqLabApp());
-    await tester.ensureVisible(find.byKey(const Key('free-monitor-offline')));
-    await tester.tap(find.byKey(const Key('free-monitor-offline')));
+    final header = find.text('LAB-2｜Groq Free 用量與冷卻（離線模擬）');
+    await Scrollable.ensureVisible(tester.element(header), alignment: 0.5);
+    await tester.pumpAndSettle();
+    await tester.tap(header.hitTestable());
     await tester.pumpAndSettle();
 
     expect(find.textContaining('僅模擬 HTTP 回應'), findsOneWidget);
@@ -29,8 +31,10 @@ void main() {
 
   testWidgets('413 is a visible permanent hold rather than retry', (tester) async {
     await tester.pumpWidget(const GroqLabApp());
-    await tester.ensureVisible(find.byKey(const Key('free-monitor-offline')));
-    await tester.tap(find.byKey(const Key('free-monitor-offline')));
+    final header = find.text('LAB-2｜Groq Free 用量與冷卻（離線模擬）');
+    await Scrollable.ensureVisible(tester.element(header), alignment: 0.5);
+    await tester.pumpAndSettle();
+    await tester.tap(header.hitTestable());
     await tester.pumpAndSettle();
     await tester.ensureVisible(find.byKey(const Key('free-mock-413')));
     await tester.drag(find.byType(ListView), const Offset(0, -160));

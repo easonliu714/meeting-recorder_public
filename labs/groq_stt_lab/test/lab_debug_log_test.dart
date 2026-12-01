@@ -44,6 +44,19 @@ void main() {
     await file.writeAsString('{}');
     expect(await reopened.exportSnapshot(fullReport:true),contains('gate_d_full_report=HOLD_NOT_VERIFIED'));
   });
+  test('full report and aggregate must not imply the same observation when writes differ',() async{
+    final dir=await Directory.systemTemp.createTemp('lab_d_binding_');
+    addTearDown(()=>dir.delete(recursive:true));
+    final j=LabDebugJournal(supportDirectory:() async=>dir);
+    const report='最新真實錄音磁碟 Session 12345678-1234-1234-1234-123456789abc；全程連續性 NOT_VERIFIED。';
+    const a='2026-12-01T00:00:00.000Z', b='2026-12-01T00:00:01.000Z';
+    await j.saveDReport(report,observedAt:a);
+    expect(await j.exportSnapshot(fullReport:true),contains('report_summary_binding=SEPARATE_OR_MISSING_NOT_VERIFIED'));
+    await j.recordDReadback(_readback(),observedAt:a);
+    expect(await j.exportSnapshot(fullReport:true),contains('report_summary_binding=SAME_OBSERVATION_TIMESTAMP'));
+    await j.saveDReport(report,observedAt:b);
+    expect(await j.exportSnapshot(fullReport:true),contains('report_summary_binding=SEPARATE_OR_MISSING_NOT_VERIFIED'));
+  });
   test('Gate D history persists across journal instances without fresh proof', () async {
     final dir=await Directory.systemTemp.createTemp('lab_d_log_test_');
     addTearDown(()=>dir.delete(recursive:true));

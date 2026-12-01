@@ -27,8 +27,8 @@ final class LabDebugJournal {
       : _supportDirectory = supportDirectory ?? getApplicationSupportDirectory;
   final Future<Directory> Function() _supportDirectory;
   final List<String> _events = <String>[];
-  // Only the validated Gate D readback summary is durable. Never persist the
-  // generic journal, session IDs, recording hashes, file paths or provider data.
+  // The aggregate summary is a separate diagnostic snapshot. Full report
+  // identifiers are confined to app-private storage and explicit full export.
   static const _readbackName = 'gate_d_readback_v1.json';
   static const _numberFields = <String,int>{
     'parts':3,'frames':144000000,'tail_bytes_uncommitted':115200000,
@@ -90,7 +90,7 @@ final class LabDebugJournal {
   }
   /// A verified UI readback is the only writer. Flush a private temporary file
   /// and rename in the same directory; a failed write never reports saved.
-  Future<void> recordDReadback(Map<String,Object?> data) async {
+  Future<void> recordDReadback(Map<String,Object?> data,{String? observedAt}) async {
     final checked=_validatedReadback(data);
     final target=await _readbackFile();
     final root=target.parent;
@@ -101,7 +101,7 @@ final class LabDebugJournal {
       final payload=jsonEncode({
         'schema':1,'build':LabBuildInfo.display,
         'source_commit':LabBuildInfo.sourceSha,
-        'observed_at':DateTime.now().toUtc().toIso8601String(),
+        'observed_at':observedAt??DateTime.now().toUtc().toIso8601String(),
         'data':checked,
       });
       await draft.writeAsString(payload,encoding:utf8,flush:true);
@@ -201,6 +201,7 @@ final class LabDebugJournal {
       else {
         details.addAll(['gate_d_full_report=HISTORICAL_NOT_REVALIDATED',
           'report_observed_at=${saved['observed_at']}',
+          'report_summary_binding=${historical.any((line)=>line.startsWith("${saved['observed_at']} LAB_D_LONG_HISTORICAL_READBACK "))?"SAME_OBSERVATION_TIMESTAMP":"SEPARATE_OR_MISSING_NOT_VERIFIED"}',
           'report_mode=${fullReport?"FULL_USER_REQUESTED":"SANITIZED"}',
           'BEGIN_GATE_D_REPORT',
           fullReport?saved['report']!:sanitizedReport(saved['report']!),
