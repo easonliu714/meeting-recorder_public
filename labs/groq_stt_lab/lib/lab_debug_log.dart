@@ -163,7 +163,15 @@ final class LabDebugJournal {
   static final _previewReceipt=RegExp(r'^預聽紀錄 [0-9T:.\-Z]+（歷史播放，非重新驗證）：Part [1-3](?: 預聽：[0-9]+ ms；(?:已停止|已結束)。實際聽感須由使用者確認。|/[2-3] 接縫預聽：前 [0-9]+ 樣本；後 [0-9]+ 樣本；邊界 [0-9]+；播放 [0-9]+ 樣本。(?:已停止。|已結束。)僅代表本機播放，實際聽感須由使用者確認。)$');
   Future<String> retainDPreviewEvidence(String report) async {
     _checkReport(report);
-    final saved=await loadDReport();
+    // A corrupt previous diagnostic must not prevent a fresh verified readback.
+    // Expose the historical failure explicitly; never reuse its playback rows.
+    Map<String,String>? saved;
+    try {
+      saved=await loadDReport();
+    } catch (_) {
+      record('LAB_D_LOG_PRIOR_REPORT_HOLD');
+      return '$report\n先前歷史報告：HOLD_NOT_VERIFIED；未沿用舊預聽證據。';
+    }
     if(saved==null)return report;
     final old=saved['report']!;
     final session=_reportSession.firstMatch(report)?.group(1);

@@ -331,7 +331,7 @@ private class ResourceProbe(private val context:Context,private val dir:File,
                 ?.takeIf{it in 0..100}?:-1}catch(_:Exception){-1}
             val charging=try{context.getSystemService(android.os.BatteryManager::class.java)
                 ?.isCharging?.let{if(it)1 else 0}?:-1}catch(_:Exception){-1}
-            val space=try{dir.usableSpace.takeIf{it>0}?:-1L}catch(_:Exception){-1L}
+            val space=try{dir.usableSpace.takeIf{it>=0}?:-1L}catch(_:Exception){-1L}
             val pss=try{android.os.Debug.getPss().takeIf{it>0}?:-1L}catch(_:Exception){-1L}
             return "$kind ELAPSED_MS=$elapsed FRAMES=$frames PARTS=$parts BATTERY_PCT=$battery CHARGING=$charging FREE_BYTES=$space PSS_KIB=$pss"
         }

@@ -18,6 +18,33 @@ Map<String,Object?> _readback()=> {
 };
 
 void main() {
+  test('corrupt historical report cannot block fresh verified report or leak old content',() async {
+    final dir=await Directory.systemTemp.createTemp('lab_d_corrupt_prior_');
+    addTearDown(()=>dir.delete(recursive:true));
+    final j=LabDebugJournal(supportDirectory:() async=>dir);
+    final file=File('${dir.path}/gate_d_full_report_v1.json');
+    await file.writeAsString('{"body":"private corrupt payload","sha256":"bad"}');
+    const report='最新真實錄音磁碟 Session 12345678-1234-1234-1234-123456789abc；全程連續性 NOT_VERIFIED。';
+    final next=await j.retainDPreviewEvidence(report);
+    expect(next,startsWith(report));
+    expect(next,contains('先前歷史報告：HOLD_NOT_VERIFIED'));
+    expect(next,isNot(contains('private corrupt payload')));
+    await j.saveDReport(next);
+    expect((await j.loadDReport())!['report'],next);
+    expect(await j.exportSnapshot(fullReport:true),contains(next));
+    expect(await j.exportSnapshot(),isNot(contains('private corrupt payload')));
+  });
+  test('failed full report storage does not replace unrelated file or report success',() async {
+    final dir=await Directory.systemTemp.createTemp('lab_d_full_report_io_');
+    addTearDown(()=>dir.delete(recursive:true));
+    final bad=File('${dir.path}/not_directory');
+    await bad.writeAsString('unchanged');
+    final j=LabDebugJournal(supportDirectory:() async=>Directory(bad.path));
+    const report='最新真實錄音磁碟 Session 12345678-1234-1234-1234-123456789abc；全程連續性 NOT_VERIFIED。';
+    await expectLater(j.saveDReport(report),throwsA(isA<FileSystemException>()));
+    expect(await bad.readAsString(),'unchanged');
+    expect(await j.exportSnapshot(fullReport:true),isNot(contains(report)));
+  });
   test('repeat readback retains timestamped playback only for identical session and verified Part bytes',() async {
     final dir=await Directory.systemTemp.createTemp('lab_d_preview_history_');
     addTearDown(()=>dir.delete(recursive:true));
