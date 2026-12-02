@@ -14,6 +14,8 @@ import 'lab_segmented_stt_bundle.dart';
 import 'lab_segmented_stt_zip_import.dart';
 import 'lab_whole_draft_store.dart';
 import 'lab_gemini_timestamped_export.dart';
+import 'lab_overlap_timeline_report.dart';
+import 'lab_overlap_timeline_dialog.dart';
 
 /// Explicit, text-only Gemini Free AI draft and user-initiated offline ZIP.
 /// Original immutable Raw receipts and Journal are never modified.
@@ -397,6 +399,35 @@ class _LabGroqAiReviewPanelState extends State<LabGroqAiReviewPanel> {
     }
   }
 
+  Future<void> _previewOverlapTimeline() async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      final bundle = _bundle();
+      if (!bundle.complete || _rawFingerprints() == null) {
+        throw StateError('LAB_OVERLAP_SOURCE_OR_COMPLETE_HOLD');
+      }
+      final report = LabOverlapTimelineReport.build([
+        LabOverlapPartInput(sourceSha256: widget.sourceSha256,
+          logicalStartMs: 0, durationMs: widget.staged.last.coreEndMs,
+          staged: widget.staged, bundle: bundle),
+      ]);
+      if (!mounted) return;
+      setState(() => _status = '離線時間軸 PASS：原候選 ' +
+          report.originalCount.toString() + '；配對 ' +
+          report.pairCount.toString() + '；衍生 ' +
+          report.derivedCount.toString() + '；未發出 Provider 請求。');
+      final share = await showLabOverlapTimelineDialog(context, report);
+      if (!mounted || !share) return;
+      await shareLabOverlapTimelineReport(report);
+    } catch (error) {
+      if (mounted) setState(() => _status =
+          '離線時間軸 HOLD：' + _code(error) + '；原始 Raw 保留。');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   void _checkWholeOffline() {
     try {
       final bundle = _bundle();
@@ -696,6 +727,11 @@ class _LabGroqAiReviewPanelState extends State<LabGroqAiReviewPanel> {
           key: const Key('ai-check-whole-offline'),
           onPressed: _busy || count == 0 ? null : _checkWholeOffline,
           child: const Text('離線檢查全文輸入（不連線）'),
+        ),
+        OutlinedButton(
+          key: const Key('ai-overlap-timeline'),
+          onPressed: _busy || count == 0 ? null : _previewOverlapTimeline,
+          child: const Text('離線檢視時間軸與重疊（不連線）'),
         ),
         FilledButton(
           key: const Key('ai-run-whole'),

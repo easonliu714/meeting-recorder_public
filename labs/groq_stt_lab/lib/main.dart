@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
@@ -21,6 +22,10 @@ import 'lab_groq_merged_review.dart';
 import 'lab_groq_merge_review_panel.dart';
 import 'lab_stt_demo_fixtures.dart';
 import 'lab_stt_raw_preview.dart';
+import 'lab_segmented_stt_bundle.dart';
+import 'lab_segmented_stt_zip_import.dart';
+import 'lab_overlap_timeline_report.dart';
+import 'lab_overlap_timeline_dialog.dart';
 
 void main() => runApp(const GroqLabApp());
 
@@ -475,6 +480,104 @@ class _GroqLabHomeState extends State<GroqLabHome> with WidgetsBindingObserver {
       _debug.record('PART_ROSTER_HOLD', {'code': code});
       if (mounted) setState(() => _status = 'Part HOLD：' + code);
     } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  /// Explicit offline Part order and independently verified WAV/ZIP pairs.
+  /// Does not infer hardware PTS or overlap between original Parts.
+  Future<void> _previewPartTimeline() async {
+    if (_busy || _partRoster.length < 2) return;
+    final parts = List<LabPartReceipt>.of(_partRoster);
+    Directory? owned;
+    setState(() => _busy = true);
+    try {
+      if (parts.any((p) => p.kind != LabAudioKind.wavPcm16)) {
+        throw StateError('LAB_OVERLAP_PART_WAV_ONLY_HOLD');
+      }
+      await LabPartRoster.verify(parts);
+      owned = await (await getTemporaryDirectory()).createTemp('lab_part_timeline_');
+      final inputs = <LabOverlapPartInput>[];
+      var rawBytes = 0;
+      for (var i = 0; i < parts.length; i++) {
+        final p = parts[i];
+        if (!mounted) return;
+        final selected = await showDialog<bool>(context: context,
+          builder: (dialog) => AlertDialog(
+            title: Text('選取 Part ' + (i + 1).toString() + ' 的 STT ZIP'),
+            content: Text('依加入順序選取同源、完整 Raw ZIP。使用 5 秒切割策略，'
+              '不會上傳或改寫來源。來源 SHA 前 12 碼：' + p.sha256.substring(0, 12)),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(dialog, false),
+                child: const Text('取消')),
+              FilledButton(onPressed: () => Navigator.pop(dialog, true),
+                child: const Text('選擇 ZIP')),
+            ],
+          ));
+        if (!mounted || selected != true) {
+          if (mounted) setState(() => _status = '已取消跨 Part 離線檢視。');
+          return;
+        }
+        final chosen = await FilePicker.platform.pickFiles(type: FileType.custom,
+          allowedExtensions: ['zip'], allowMultiple: false, withData: false);
+        if (!mounted || chosen == null) {
+          if (mounted) setState(() => _status = '已取消跨 Part 離線檢視。');
+          return;
+        }
+        final path = chosen.files.single.path;
+        if (path == null) throw StateError('LAB_ZIP_IMPORT_PATH_HOLD');
+        final file = File(path);
+        final size = await file.length();
+        if (size <= 0 || size > LabSegmentedSttZipImport.maxZipBytes) {
+          throw StateError('LAB_ZIP_IMPORT_INPUT_HOLD');
+        }
+        final probe = await _pipeline.probe(p.source);
+        final staged = await _pipeline.stage(source: p.source, probe: probe,
+          sourceSha: p.sha256, wavOutputRoot: Directory(owned.path +
+              Platform.pathSeparator + 'part_' + i.toString()),
+          nativeCacheRoot: owned, overlapSeconds: 5);
+        final imported = LabSegmentedSttZipImport.parse(
+          zipBytes: Uint8List.fromList(await file.readAsBytes()),
+          staged: staged, sourceSha256: p.sha256);
+        for (final raw in imported.rawByIndex.values) {
+          // Dart UTF-16 length bounds UTF-8 by at most three bytes per unit.
+          rawBytes += raw.length * 3;
+          if (rawBytes > LabOverlapTimelineReport.maxRawBytes) {
+            throw StateError('LAB_OVERLAP_RESOURCE_HOLD');
+          }
+        }
+        final bundle = LabSegmentedSttBundle.build(staged: staged,
+          sourceSha256: p.sha256, savedRawByIndex: imported.rawByIndex,
+          savedRawShaByIndex: imported.shaByIndex, unverifiedImportedZip: true);
+        if (!bundle.complete) {
+          throw StateError('LAB_OVERLAP_SOURCE_OR_COMPLETE_HOLD');
+        }
+        inputs.add(LabOverlapPartInput(sourceSha256: p.sha256,
+          logicalStartMs: p.logicalStartMs, durationMs: p.durationMs,
+          staged: staged, bundle: bundle));
+      }
+      await LabPartRoster.verify(parts);
+      final report = LabOverlapTimelineReport.build(inputs);
+      if (!mounted) return;
+      setState(() => _status = '跨 Part 邏輯時間軸 PASS：原候選 ' +
+          report.originalCount.toString() + '；配對 ' +
+          report.pairCount.toString() + '；衍生 ' +
+          report.derivedCount.toString() + '；非 Recorder PTS。');
+      final share = await showLabOverlapTimelineDialog(context, report);
+      if (!mounted || !share) return;
+      await shareLabOverlapTimelineReport(report);
+    } catch (error) {
+      if (mounted) setState(() => _status = '跨 Part 時間軸 HOLD：' +
+          LabDebugJournal.failureCode(error));
+    } finally {
+      // Only the directory created by this invocation contains new wires.
+      try {
+        if (owned != null && await owned.exists()) {
+          await owned.delete(recursive: true);
+        }
+      } catch (_) {
+        // Never broaden cleanup to original source or any existing files.
+      }
       if (mounted) setState(() => _busy = false);
     }
   }
@@ -1160,6 +1263,10 @@ class _GroqLabHomeState extends State<GroqLabHome> with WidgetsBindingObserver {
                   onPressed: _busy || _partRoster.isEmpty
                       ? null : _verifyRecorderParts,
                   child: const Text('重新驗證全部來源 Part')),
+                OutlinedButton(
+                  key: const Key('part-roster-overlap-timeline'),
+                  onPressed: _busy || _partRoster.length < 2 ? null : _previewPartTimeline,
+                  child: const Text('離線檢視跨 Part 時間軸（WAV＋ZIP）')),
                 OutlinedButton(
                   key: const Key('part-roster-seam'),
                   onPressed: _busy || _partRoster.length < 2

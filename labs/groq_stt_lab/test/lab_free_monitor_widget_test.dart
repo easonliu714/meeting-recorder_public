@@ -6,6 +6,8 @@ void main() {
   testWidgets('Free cooldown UAT is explicit MOCK, never provider upload', (tester) async {
     await tester.pumpWidget(const GroqLabApp());
     final header = find.text('LAB-2｜Groq Free 用量與冷卻（離線模擬）');
+    await tester.scrollUntilVisible(header, 150,
+        scrollable: find.byType(Scrollable).first);
     await Scrollable.ensureVisible(tester.element(header), alignment: 0.5);
     await tester.pumpAndSettle();
     await tester.tap(header.hitTestable());
@@ -32,6 +34,8 @@ void main() {
   testWidgets('413 is a visible permanent hold rather than retry', (tester) async {
     await tester.pumpWidget(const GroqLabApp());
     final header = find.text('LAB-2｜Groq Free 用量與冷卻（離線模擬）');
+    await tester.scrollUntilVisible(header, 150,
+        scrollable: find.byType(Scrollable).first);
     await Scrollable.ensureVisible(tester.element(header), alignment: 0.5);
     await tester.pumpAndSettle();
     await tester.tap(header.hitTestable());

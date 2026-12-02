@@ -79,7 +79,7 @@ void main() {
     await source.writeAsBytes(original);
     final sourceSha = await LabAudioPipeline.digest(source);
     const durationUs = 601000000;
-    final windows = LabCompressedWindowPlanner.plan(durationUs);
+    final windows = LabCompressedWindowPlanner.plan(durationUs, contextMs: 5000);
     expect(windows, hasLength(2));
     final outputs = <File>[];
     final digests = <String>[];
@@ -148,7 +148,7 @@ void main() {
     expect(actual[0].mp3OriginReplay, isFalse);
     expect(actual[1].mp3OriginReplay, isTrue);
     expect(actual[1].coreStartMs, actual[0].coreEndMs);
-    expect(actual[0].coreEndMs - actual[1].wireStartMs, 2000);
+    expect(actual[0].coreEndMs - actual[1].wireStartMs, 5000);
     expect(actual.last.coreEndMs, 601000);
     expect(await source.readAsBytes(), original);
 
