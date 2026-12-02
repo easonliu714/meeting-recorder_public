@@ -24,7 +24,85 @@ class GroqRawSegmentCandidate {
   bool get requiresOverlapReview => !coreOwned;
 }
 
+/// A proposed duplicate pair, not proof of acoustic identity. Indices refer
+/// to the immutable candidate list in provider order.
+final class GroqExactOverlapPair {
+  const GroqExactOverlapPair(this.coreCandidateIndex, this.contextCandidateIndex);
+  final int coreCandidateIndex;
+  final int contextCandidateIndex;
+}
+
+/// Separate read-only candidate view. Raw and original timed candidates remain
+/// available, including every context candidate and ambiguous overlap.
+final class GroqOverlapResolution {
+  const GroqOverlapResolution._(this.original, this.pairs, this.derived);
+  final List<GroqRawSegmentCandidate> original;
+  final List<GroqExactOverlapPair> pairs;
+  final List<GroqRawSegmentCandidate> derived;
+}
+
 class GroqProviderRawTimeline {
+  /// v53 first offline contract: parse the COMPLETE verified clock plan, then
+  /// propose grouping only a unique exact-text / exact rounded-ms interval
+  /// pair wholly within the physical same-Part shared Wire. Preserve all
+  /// conflicting and ambiguous candidates. Adjacent Parts are NOT presumed
+  /// to overlap. This does not attest acoustic identity or edit a transcript.
+  static GroqOverlapResolution resolveExactOverlap({
+    required List<GroqChunkClock> chunks,
+    required List<String> rawJsonByChunk,
+  }) {
+    final original = candidates(chunks: chunks, rawJsonByChunk: rawJsonByChunk);
+    final groups = <(String, int, int, String), List<int>>{};
+    final byChunk = <int, List<int>>{};
+    for (var i = 0; i < original.length; i++) {
+      final s = original[i];
+      final key = (s.partId, s.globalStartMs, s.globalEndMs, s.rawText);
+      (groups[key] ??= []).add(i);
+      (byChunk[s.chunkIndex] ??= []).add(i);
+    }
+    final pairs = <GroqExactOverlapPair>[];
+    final groupedContext = <int>{};
+    for (final indices in groups.values) {
+      if (indices.length != 2) continue;
+      final leftIndex = indices[0], rightIndex = indices[1];
+      final left = original[leftIndex], right = original[rightIndex];
+      if (right.chunkIndex != left.chunkIndex + 1 ||
+          !left.coreOwned || right.coreOwned ||
+          left.partId != right.partId) continue;
+      final a = chunks[left.chunkIndex], b = chunks[right.chunkIndex];
+      final overlapStart = b.partGlobalStartMs + b.wireStartMs;
+      final overlapEnd = a.partGlobalStartMs + a.wireEndMs;
+      if (overlapEnd <= overlapStart ||
+          left.globalStartMs < overlapStart ||
+          left.globalEndMs > overlapEnd) continue;
+      // Different segmentation or competing text at this same seam makes
+      // the evidence ambiguous, even if an exact candidate pair exists.
+      bool conflicts(int index) {
+        if (index == leftIndex || index == rightIndex) return false;
+        final c = original[index];
+        return c.globalStartMs < left.globalEndMs &&
+            c.globalEndMs > left.globalStartMs;
+      }
+      if (byChunk[left.chunkIndex]!.any(conflicts) ||
+          byChunk[right.chunkIndex]!.any(conflicts)) continue;
+      pairs.add(GroqExactOverlapPair(leftIndex, rightIndex));
+      groupedContext.add(rightIndex);
+    }
+    // Stable chronological order; retain original evidence separately.
+    final retained = [
+      for (var i = 0; i < original.length; i++)
+        if (!groupedContext.contains(i)) i,
+    ];
+    retained.sort((a, b) {
+      final order = original[a].globalStartMs.compareTo(original[b].globalStartMs);
+      return order != 0 ? order : a.compareTo(b);
+    });
+    return GroqOverlapResolution._(
+      original, List.unmodifiable(pairs),
+      List.unmodifiable(retained.map((i) => original[i])),
+    );
+  }
+
   static int _milliseconds(Object? seconds) {
     if (seconds is! num || !seconds.toDouble().isFinite ||
         seconds < 0 || seconds > 86400) {

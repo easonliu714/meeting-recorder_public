@@ -72,6 +72,76 @@ void main() {
     expect(output[1].globalStartMs, 118800);
   });
 
+  test('v53 exact same-Part overlap groups one context candidate, keeps Raw', () {
+    final input = [
+      raw([{'start': 119.0, 'end': 119.8, 'text': '確切重疊'}]),
+      raw([
+        {'start': 1.0, 'end': 1.8, 'text': '確切重疊'},
+        {'start': 3.0, 'end': 4.0, 'text': '確切重疊'},
+      ]),
+    ];
+    final original = List<String>.of(input);
+    final result = GroqProviderRawTimeline.resolveExactOverlap(
+      chunks: two, rawJsonByChunk: input);
+    expect(result.original, hasLength(3));
+    expect(result.pairs, hasLength(1));
+    expect(result.pairs.single.coreCandidateIndex, 0);
+    expect(result.pairs.single.contextCandidateIndex, 1);
+    expect(result.derived.map((s) => s.globalStartMs), [119000, 121000]);
+    expect(input, original);
+    expect(() => result.derived.clear(), throwsUnsupportedError);
+  });
+
+  test('v53 non-identical clocks, text or ambiguous competing segments stay', () {
+    final left = raw([{'start': 119.0, 'end': 119.8, 'text': '原始內容'}]);
+    for (final segments in [
+      [{'start': 0.9, 'end': 1.8, 'text': '原始內容'}],
+      [{'start': 1.0, 'end': 1.8, 'text': '不同內容'}],
+      [
+        {'start': 1.0, 'end': 1.8, 'text': '原始內容'},
+        {'start': 1.0, 'end': 1.8, 'text': '原始內容'},
+      ],
+      [
+        {'start': 1.0, 'end': 1.8, 'text': '原始內容'},
+        {'start': 1.2, 'end': 1.9, 'text': '競爭候選'},
+      ],
+    ]) {
+      final result = GroqProviderRawTimeline.resolveExactOverlap(
+        chunks: two, rawJsonByChunk: [left, raw(segments)]);
+      expect(result.pairs, isEmpty);
+      expect(result.derived, hasLength(result.original.length));
+    }
+  });
+
+  test('v53 separate Parts retain repeated words, preserve accumulated clock', () {
+    final plan = [
+      window(duration: 120000),
+      window(part: 'p2',
+        sha: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+        offset: 120000, duration: 60000, coreEnd: 60000, wireEnd: 60000),
+    ];
+    final result = GroqProviderRawTimeline.resolveExactOverlap(
+      chunks: plan, rawJsonByChunk: [
+        raw([{'start': 119.0, 'end': 120.0, 'text': '相同內容'}]),
+        raw([{'start': 0.0, 'end': 1.0, 'text': '相同內容'}]),
+      ]);
+    expect(result.pairs, isEmpty);
+    expect(result.derived.map((s) => s.globalStartMs), [119000, 120000]);
+    expect(result.derived.map((s) => s.globalEndMs), [120000, 121000]);
+  });
+
+  test('v53 incomplete or outside-Wire evidence cannot produce derived view', () {
+    expect(() => GroqProviderRawTimeline.resolveExactOverlap(
+      chunks: two, rawJsonByChunk: [raw([
+        {'start': 1.0, 'end': 2.0, 'text': '未完成'},
+      ])]), throwsStateError);
+    expect(() => GroqProviderRawTimeline.resolveExactOverlap(
+      chunks: two, rawJsonByChunk: [
+        raw([{'start': 119.9, 'end': 120.0004, 'text': '越界'}]),
+        raw([{'start': 1.0, 'end': 2.0, 'text': '正常'}]),
+      ]), throwsStateError);
+  });
+
   test('P3L physical Part 2 uses verified accumulated global clock', () {
     final plan = [
       window(duration: 120000),
