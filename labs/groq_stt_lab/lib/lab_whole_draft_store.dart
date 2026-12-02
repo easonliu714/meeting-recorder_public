@@ -9,9 +9,13 @@ final class LabWholeDraftStore {
   final Directory directory;
   static final _sha = RegExp(r'^[a-f0-9]{64}$');
   static const maxDraftBytes = 1024 * 1024;
+  // Match the bounded physical Stage/Raw bundle contract. The caller must
+  // supply the complete ordered receipt list, never a partial prefix.
+  static const maxContextChunks = 1000;
 
   static String contextId(String sourceSha256, List<String> rawSha256) {
-    if (!_sha.hasMatch(sourceSha256) || rawSha256.length != 6 ||
+    if (!_sha.hasMatch(sourceSha256) || rawSha256.isEmpty ||
+        rawSha256.length > maxContextChunks ||
         rawSha256.any((value) => !_sha.hasMatch(value))) {
       throw StateError('LAB_WHOLE_DRAFT_IDENTITY_HOLD');
     }

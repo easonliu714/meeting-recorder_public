@@ -47,8 +47,36 @@ void main() {
     expect(await store.latest(
         sourceSha256: List.filled(64, 'b').join(),
         rawSha256: raws), isNull);
-    expect(() => LabWholeDraftStore.contextId(source, raws.take(5).toList()),
+    expect(await store.latest(sourceSha256: source,
+        rawSha256: raws.take(5).toList()), isNull);
+    expect(await store.latest(sourceSha256: source,
+        rawSha256: raws.reversed.toList()), isNull);
+  });
+
+  test('bounded dynamic contexts restore only exact ordered N receipts', () async {
+    final contexts = List<String>.generate(12, (i) =>
+        sha256.convert(utf8.encode('fixture raw ${i + 1}')).toString());
+    for (final count in [1, 6, 12]) {
+      final ordered = contexts.take(count).toList();
+      await store.save(sourceSha256: source, rawSha256: ordered,
+          model: 'gemini-2.5-flash', transcript: '完整 $count 段');
+      final restarted = LabWholeDraftStore(store.directory);
+      expect((await restarted.latest(sourceSha256: source,
+          rawSha256: ordered))?.text, '完整 $count 段');
+    }
+    expect(await store.latest(sourceSha256: source,
+        rawSha256: contexts.take(11).toList()), isNull);
+    expect(await store.latest(sourceSha256: source,
+        rawSha256: contexts.reversed.toList()), isNull);
+    expect(() => LabWholeDraftStore.contextId(source, []), throwsStateError);
+    expect(() => LabWholeDraftStore.contextId(source,
+        List.filled(LabWholeDraftStore.maxContextChunks + 1, contexts.first)),
         throwsStateError);
+    expect(() => LabWholeDraftStore.contextId(source, ['not-a-sha']),
+        throwsStateError);
+    // Preserve the existing six-raw identity encoding, not a new schema.
+    expect(LabWholeDraftStore.contextId(source, raws),
+        sha256.convert(utf8.encode([source, ...raws].join(':'))).toString());
   });
 
   test('tampered persisted transcript fails closed without a fake recovery',

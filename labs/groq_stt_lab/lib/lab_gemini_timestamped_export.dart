@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import 'package:crypto/crypto.dart';
+
 import 'lab_audio_pipeline.dart';
 import 'lab_groq_merged_review.dart';
 import 'lab_segmented_stt_bundle.dart';
@@ -18,18 +20,41 @@ final class LabGeminiTimestampedExport {
     required String sourceSha256,
     required String geminiText,
   }) {
-    if (!bundle.complete || bundle.chunks.length != 6 ||
-        staged.length != 6 || bundle.sourceSha256 != sourceSha256 ||
+    if (!bundle.complete || staged.isEmpty ||
+        bundle.expectedCount != staged.length ||
+        bundle.chunks.length != staged.length ||
+        bundle.sourceSha256 != sourceSha256 ||
         geminiText.trim().isEmpty ||
         utf8.encode(geminiText).length > 1024 * 1024) {
       throw StateError('LAB_AI_TIMESTAMP_SOURCE_HOLD');
     }
+    // A matching source SHA alone does not bind the physical split plan.
+    // Cross-check each ordered manifest entry and current Raw bytes before
+    // attaching any global timestamp, including for non-six-chunk sources.
+    final entries = bundle.manifest['chunks'];
+    if (entries is! List || entries.length != staged.length) {
+      throw StateError('LAB_AI_TIMESTAMP_SOURCE_HOLD');
+    }
     final raws = <String>[];
     for (var i = 0; i < staged.length; i++) {
+      final entry = entries[i];
+      final stage = staged[i];
+      if (entry is! Map<String, Object?> ||
+          entry['index'] != i + 1 || bundle.chunks[i].index != i ||
+          entry['core_start_ms'] != stage.coreStartMs ||
+          entry['core_end_ms'] != stage.coreEndMs ||
+          entry['wire_start_ms'] != stage.wireStartMs ||
+          entry['wire_end_ms'] != stage.wireEndMs ||
+          entry['wire_sha256'] != stage.sha256Hex) {
+        throw StateError('LAB_AI_TIMESTAMP_SOURCE_HOLD');
+      }
       final name = 'raw/chunk_' + (i + 1).toString().padLeft(3, '0') +
           '.verbose.json';
       final bytes = bundle.files[name];
-      if (bytes == null) throw StateError('LAB_AI_TIMESTAMP_RAW_HOLD');
+      if (bytes == null || entry['raw_file'] != name ||
+          sha256.convert(bytes).toString() != entry['raw_sha256']) {
+        throw StateError('LAB_AI_TIMESTAMP_RAW_HOLD');
+      }
       raws.add(utf8.decode(bytes, allowMalformed: false));
     }
     // Validates full physical clock, every actual provider segment, wire
@@ -39,7 +64,7 @@ final class LabGeminiTimestampedExport {
         originalSourceSha256: sourceSha256,
         rawJsonByChunk: raws);
     final merged = LabGroqMergedReview.assemble(
-        parsed: parsed, expectedChunkCount: 6);
+        parsed: parsed, expectedChunkCount: staged.length);
     if (!merged.allRawReceived) {
       throw StateError('LAB_AI_TIMESTAMP_INCOMPLETE_HOLD');
     }

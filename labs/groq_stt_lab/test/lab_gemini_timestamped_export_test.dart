@@ -10,10 +10,10 @@ import 'package:groq_stt_lab/lab_segmented_stt_bundle.dart';
 const original = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
 const wire = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
 
-List<LabStagedChunk> physical() => [
-  for (var i = 0; i < 6; i++)
+List<LabStagedChunk> physical([int count = 6, String digest = wire]) => [
+  for (var i = 0; i < count; i++)
     LabStagedChunk(file: File('offline.wav'), byteCount: 1920044,
-      sha256Hex: wire, coreStartMs: i * 60000,
+      sha256Hex: digest, coreStartMs: i * 60000,
       coreEndMs: (i + 1) * 60000,
       wireStartMs: i == 0 ? 0 : i * 60000 - 2000,
       wireEndMs: (i + 1) * 60000),
@@ -34,15 +34,57 @@ Map<int, String> rawSix({bool badClock = false, bool repeated = false}) => {
     }),
 };
 
-LabSegmentedSttBundle packed(Map<int, String> raws) =>
+LabSegmentedSttBundle packed(Map<int, String> raws, [int count = 6]) =>
     LabSegmentedSttBundle.build(
-      staged: physical(), sourceSha256: original,
+      staged: physical(count), sourceSha256: original,
       savedRawByIndex: raws,
       savedRawShaByIndex: raws.map((k, v) => MapEntry(
           k, sha256.convert(utf8.encode(v)).toString())),
     );
 
+String dynamicUtterance(int i) => '驗證第${i + 1}段完整內容';
+
+Map<int, String> rawN(int count) => {
+  for (var i = 0; i < count; i++)
+    i: jsonEncode({
+      'text': dynamicUtterance(i),
+      'segments': [
+        {'start': 1.0, 'end': 2.0, 'text': dynamicUtterance(i)},
+      ],
+    }),
+};
+
 void main() {
+  test('one, six and twelve complete source chunks retain actual wire clocks', () {
+    for (final count in [1, 6, 12]) {
+      final gemini = List.generate(count, dynamicUtterance).join('。');
+      final report = LabGeminiTimestampedExport.build(
+          bundle: packed(rawN(count), count), staged: physical(count),
+          sourceSha256: original, geminiText: gemini);
+      expect(report, contains('matched_segments=$count\n'));
+      expect(report, contains('provider_segments=$count\n'));
+      expect(report, contains('[00:00:01.000–00:00:02.000]'));
+      if (count > 1) {
+        expect(report, contains('[00:00:59.000–00:01:00.000]'));
+      }
+      expect(report.endsWith(gemini), isTrue);
+    }
+  });
+
+  test('dynamic source count, incomplete prefix, different split and Raw mutation HOLD', () {
+    final full = packed(rawN(12), 12);
+    String build(LabSegmentedSttBundle bundle, List<LabStagedChunk> staged) =>
+        LabGeminiTimestampedExport.build(bundle: bundle, staged: staged,
+            sourceSha256: original, geminiText: dynamicUtterance(0));
+    expect(() => build(packed(rawN(11), 12), physical(12)), throwsStateError);
+    expect(() => build(full, physical(6)), throwsStateError);
+    expect(() => build(full, physical(12, List.filled(64, 'c').join())),
+        throwsStateError);
+    final bytes = full.files['raw/chunk_012.verbose.json']!;
+    bytes[0] = 0;
+    expect(() => build(full, physical(12)), throwsStateError);
+  });
+
   test('six real source clocks, normalized punctuation and intact Gemini text',
       () {
     final raws = rawSix();
