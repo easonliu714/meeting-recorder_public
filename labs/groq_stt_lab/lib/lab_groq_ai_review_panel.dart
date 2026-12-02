@@ -1,4 +1,6 @@
 import 'dart:io';
+import 'dart:convert';
+import 'package:crypto/crypto.dart';
 
 import 'package:flutter/material.dart';
 import 'package:file_picker/file_picker.dart';
@@ -110,11 +112,15 @@ class _LabGroqAiReviewPanelState extends State<LabGroqAiReviewPanel> {
   }
 
   List<String>? _rawFingerprints() {
-    if (widget.staged.length != 6 || _reviewSha.length != 6) return null;
+    final count = widget.staged.length;
+    if (count < 1 || count > LabGeminiFreeAiClient.maxWholeChunks ||
+        _reviewSha.length != count || _reviewRaw.length != count) return null;
     final result = <String>[];
-    for (var i = 0; i < 6; i++) {
+    for (var i = 0; i < count; i++) {
       final value = _reviewSha[i];
-      if (value == null) return null;
+      final raw = _reviewRaw[i];
+      if (value == null || raw == null || raw.isEmpty ||
+          sha256.convert(utf8.encode(raw)).toString() != value) return null;
       result.add(value);
     }
     return result;
@@ -391,6 +397,25 @@ class _LabGroqAiReviewPanelState extends State<LabGroqAiReviewPanel> {
     }
   }
 
+  void _checkWholeOffline() {
+    try {
+      final bundle = _bundle();
+      if (!bundle.complete || _rawFingerprints() == null) {
+        throw StateError('LAB_AI_WHOLE_SOURCE_OR_CONTEXT_HOLD');
+      }
+      final input = LabGeminiFreeAiClient.checkWholeInput(
+        sourceSha256: widget.sourceSha256, chunks: bundle.chunks,
+        expectedCount: bundle.expectedCount,
+        participants: _participants.text, glossary: _glossary.text);
+      setState(() => _status = '離線全文輸入 PASS：' +
+          bundle.chunks.length.toString() + '/' + bundle.expectedCount.toString() +
+          ' 段；' + input.length.toString() + ' 字元。未發出 Provider 請求。');
+    } catch (error) {
+      setState(() => _status = '離線全文輸入 HOLD：' + _code(error) +
+          '；未發出 Provider 請求。');
+    }
+  }
+
   Future<void> _analyzeWhole() async {
     final selected = _model;
     if (_busy || !_modelTested || !_freeConfirmed || _attempted ||
@@ -398,13 +423,14 @@ class _LabGroqAiReviewPanelState extends State<LabGroqAiReviewPanel> {
     final LabSegmentedSttBundle bundle;
     try {
       bundle = _bundle(); // Full local SHA/clock validation before consent.
-      if (!bundle.complete || bundle.chunks.length != 6) {
+      if (!bundle.complete || _rawFingerprints() == null) {
         throw StateError('LAB_AI_WHOLE_SOURCE_OR_CONTEXT_HOLD');
       }
       // Runs BEFORE any network access: no truncated/silent partial output.
       LabGeminiFreeAiClient.checkWholeInput(
         sourceSha256: widget.sourceSha256,
         chunks: bundle.chunks,
+        expectedCount: bundle.expectedCount,
         participants: _participants.text,
         glossary: _glossary.text,
       );
@@ -414,7 +440,7 @@ class _LabGroqAiReviewPanelState extends State<LabGroqAiReviewPanel> {
       return;
     }
     final allowed = await _confirm('明確同意 Gemini 全文一次解析',
-        '將六段 SHA 核對後的 STT 原文、Chunk 邊界與重疊資訊、'
+        '將 ' + bundle.expectedCount.toString() + ' 段 SHA 核對後的 STT 原文、Chunk 邊界與重疊資訊、'
         '選填與會者與字典一次傳送給 Google Gemini（模型：' +
         selected + '）。只發出一個全文文字請求，'
         '不傳原始 ZIP、錄音、Groq Raw JSON 或原有 AI 草稿。'
@@ -435,6 +461,7 @@ class _LabGroqAiReviewPanelState extends State<LabGroqAiReviewPanel> {
         model: selected,
         sourceSha256: widget.sourceSha256,
         chunks: bundle.chunks,
+        expectedCount: bundle.expectedCount,
         participants: _participants.text,
         glossary: _glossary.text,
       );
@@ -460,7 +487,7 @@ class _LabGroqAiReviewPanelState extends State<LabGroqAiReviewPanel> {
         _wholeDraftModel = selected;
         _wholePersisted = persisted;
         _status = persisted
-            ? '六段全文已自動保存並核對；可在預覽上方匯出。時間戳尚未對齊。'
+            ? '全文已自動保存並核對；可在預覽上方匯出。時間戳尚未對齊。'
             : '警告：本機保存失敗！請立即按預覽上方的匯出按鈕。';
       });
     } catch (error) {
@@ -475,9 +502,9 @@ class _LabGroqAiReviewPanelState extends State<LabGroqAiReviewPanel> {
   /// Explicit local-only report. Exact-source Groq segment time is attached
   /// solely to uniquely aligned Gemini text. Missing matches remain untimed.
   Future<void> _shareTimedWhole() async {
-    if (_busy || _wholeDraft == null || _reviewRaw.length != 6) return;
+    if (_busy || _wholeDraft == null || _rawFingerprints() == null) return;
     final allowed = await _confirm('匯出 Gemini 全文＋來源時間戳對照稿',
-        '僅在手機本機從已核對的六段 Groq Raw 時間戳比對 Gemini 全文。'
+        '僅在手機本機從已核對的全部 Groq Raw 時間戳比對 Gemini 全文。'
         '只有唯一且依序精確匹配的文字可標註來源時間；'
         '修改、重複或重疊不明的字句標記未對齊，絕不杜撰時間。'
         '檔案同時保留完整、未修改的 Gemini 回覆作為對照。'
@@ -485,7 +512,7 @@ class _LabGroqAiReviewPanelState extends State<LabGroqAiReviewPanel> {
     if (!mounted || !allowed) return;
     setState(() => _busy = true);
     try {
-      final bundle = _bundle(); // SHA-verified source and all six Raw.
+      final bundle = _bundle(); // SHA-verified source and all expected Raw.
       final report = LabGeminiTimestampedExport.build(
           bundle: bundle,
           staged: widget.staged,
@@ -562,7 +589,11 @@ class _LabGroqAiReviewPanelState extends State<LabGroqAiReviewPanel> {
 
   @override
   Widget build(BuildContext context) {
-    final allSaved = _reviewRaw.length == widget.staged.length;
+    final count = widget.staged.length;
+    final allSaved = count > 0 && _reviewRaw.length == count &&
+        _reviewSha.length == count &&
+        List.generate(count, (i) => i).every((i) =>
+            _reviewRaw.containsKey(i) && _reviewSha.containsKey(i));
     return ExpansionTile(
       key: const Key('ai-review-panel'),
       // Hide children without disposing their preview/scroll/edit state.
@@ -661,17 +692,22 @@ class _LabGroqAiReviewPanelState extends State<LabGroqAiReviewPanel> {
               ? null : _testModel,
           child: const Text('測試所選模型（少量文字請求）'),
         ),
+        OutlinedButton(
+          key: const Key('ai-check-whole-offline'),
+          onPressed: _busy || count == 0 ? null : _checkWholeOffline,
+          child: const Text('離線檢查全文輸入（不連線）'),
+        ),
         FilledButton(
           key: const Key('ai-run-whole'),
           onPressed: _busy || !_freeConfirmed || !_modelTested ||
                   _attempted || !allSaved ? null : _analyzeWhole,
-          child: const Text('全文一次分析（六段文字／無時間戳）'),
+          child: Text('全文一次分析（' + count.toString() + ' 段文字／無時間戳）'),
         ),
         OutlinedButton(
           key: const Key('ai-run'),
           onPressed: _busy || !_freeConfirmed || !_modelTested ||
                   _attempted || !allSaved ? null : _analyze,
-          child: const Text('舊版依段分析（最多六次請求）'),
+          child: Text('舊版依段分析（最多 ' + count.toString() + ' 次請求）'),
         ),
         Text(_status, key: const Key('ai-status')),
         if (_wholeDraft != null) ...[
@@ -682,7 +718,7 @@ class _LabGroqAiReviewPanelState extends State<LabGroqAiReviewPanel> {
               key: const Key('ai-whole-save-status')),
           FilledButton.icon(
             key: const Key('ai-export-whole-timed-top'),
-            onPressed: _busy || _reviewRaw.length != 6
+            onPressed: _busy || !allSaved
                 ? null : _shareTimedWhole,
             icon: const Icon(Icons.download_outlined),
             label: const Text('匯出 Gemini 全文＋來源時間戳對照稿'),
@@ -693,7 +729,7 @@ class _LabGroqAiReviewPanelState extends State<LabGroqAiReviewPanel> {
             icon: const Icon(Icons.save_alt),
             label: const Text('立即匯出 Gemini 全文草稿（無時間戳）'),
           ),
-          const Text('六段全文 AI 草稿｜待人工複核、時間戳尚未對齊'),
+          Text(count.toString() + ' 段全文 AI 草稿｜待人工複核、時間戳尚未對齊'),
           SizedBox(
             height: 300,
             child: SingleChildScrollView(

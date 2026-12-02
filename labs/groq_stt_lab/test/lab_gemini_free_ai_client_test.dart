@@ -137,7 +137,7 @@ void main() {
       final output = await client.reviewWholeTranscript(
         apiKey: 'only_session_key', model: 'gemini-2.5-flash',
         sourceSha256: List.filled(64, 'a').join(),
-        chunks: chunks, participants: '樓長', glossary: '避難引導班',
+        chunks: chunks, expectedCount: 6, participants: '樓長', glossary: '避難引導班',
       );
       expect(output, '第一段延續到第六段[重疊待複核]');
       expect(calls, 1);
@@ -161,7 +161,7 @@ void main() {
         ));
     final sha = List.filled(64, 'b').join();
     expect(() => LabGeminiFreeAiClient.checkWholeInput(
-      sourceSha256: sha, chunks: small.take(5).toList(),
+      sourceSha256: sha, chunks: small.take(5).toList(), expectedCount: 6,
       participants: '', glossary: '',
     ), throwsA(isA<StateError>().having(
         (e) => e.message, 'reason',
@@ -174,10 +174,32 @@ void main() {
           wireEndMs: (i + 1) * 60000,
         ));
     expect(() => LabGeminiFreeAiClient.checkWholeInput(
-      sourceSha256: sha, chunks: huge,
+      sourceSha256: sha, chunks: huge, expectedCount: 6,
       participants: '', glossary: '',
     ), throwsA(isA<StateError>().having(
         (e) => e.message, 'reason', 'LAB_AI_WHOLE_INPUT_LIMIT_HOLD')));
+  });
+  test('dynamic whole input accepts 1/6/12 chunks and rejects gaps', () {
+    final sha = List.filled(64, 'a').join();
+    for (final count in [1, 6, 12]) {
+      final chunks = List.generate(count, (i) => LabSegmentedTextChunk(
+        index: i, text: '本段文字', coreStartMs: i * 60000,
+        coreEndMs: (i + 1) * 60000,
+        wireStartMs: i == 0 ? 0 : i * 60000 - 2000,
+        wireEndMs: (i + 1) * 60000));
+      final input = LabGeminiFreeAiClient.checkWholeInput(
+        sourceSha256: sha, chunks: chunks, expectedCount: count,
+        participants: '', glossary: '');
+      expect((jsonDecode(input)['chunks'] as List).length, count);
+      expect(() => LabGeminiFreeAiClient.checkWholeInput(
+        sourceSha256: sha, chunks: chunks, expectedCount: count + 1,
+        participants: '', glossary: ''), throwsStateError);
+      if (count > 1) {
+        expect(() => LabGeminiFreeAiClient.checkWholeInput(
+          sourceSha256: sha, chunks: chunks.reversed.toList(), expectedCount: count,
+          participants: '', glossary: ''), throwsStateError);
+      }
+    }
   });
   test('Gemini probe and bounded transcript use selected Google model',
       () async {

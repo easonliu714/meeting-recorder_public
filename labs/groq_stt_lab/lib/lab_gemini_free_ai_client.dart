@@ -41,6 +41,7 @@ final class LabGeminiFreeAiClient {
 
   static const maxRequestChars = 14000;
   static const maxWholeRequestChars = 30000;
+  static const maxWholeChunks = 1000;
   static const maxResponseBytes = 300000;
   static const maxResponseChars = 30000;
 
@@ -374,20 +375,23 @@ final class LabGeminiFreeAiClient {
     return output.toUpperCase().startsWith('OK');
   }
 
-  /// Offline-only preflight: six pieces of text plus physical chunk clocks.
+  /// Offline-only preflight: a bounded number of text chunks plus physical chunk clocks.
   /// No ZIP, source audio or Provider Raw ever sent to Gemini.
   static String checkWholeInput({
     required String sourceSha256,
     required List<LabSegmentedTextChunk> chunks,
+    required int expectedCount,
     required String participants,
     required String glossary,
   }) {
     if (sourceSha256.length != 64 ||
         RegExp(r'[^a-f0-9]').hasMatch(sourceSha256) ||
-        chunks.length != 6 || participants.length > 4000 ||
+        expectedCount < 1 || expectedCount > maxWholeChunks ||
+        chunks.length != expectedCount || participants.length > 4000 ||
         glossary.length > 4000) {
       throw StateError('LAB_AI_WHOLE_SOURCE_OR_CONTEXT_HOLD');
     }
+    var aggregateChars = participants.length + glossary.length;
     for (var i = 0; i < chunks.length; i++) {
       final c = chunks[i];
       if (c.index != i || c.text.trim().isEmpty ||
@@ -395,9 +399,14 @@ final class LabGeminiFreeAiClient {
           c.coreEndMs <= c.coreStartMs || c.wireStartMs < 0 ||
           c.wireStartMs > c.coreStartMs ||
           c.wireEndMs < c.coreEndMs ||
+          c.wireEndMs > chunks.last.coreEndMs ||
           (i == 0 && c.coreStartMs != 0) ||
           (i > 0 && c.coreStartMs != chunks[i - 1].coreEndMs)) {
         throw StateError('LAB_AI_WHOLE_CHUNK_CLOCK_HOLD');
+      }
+      aggregateChars += c.text.length;
+      if (aggregateChars > maxWholeRequestChars) {
+        throw StateError('LAB_AI_WHOLE_INPUT_LIMIT_HOLD');
       }
     }
     final text = jsonEncode({
@@ -424,24 +433,26 @@ final class LabGeminiFreeAiClient {
     return text;
   }
 
-  /// Exactly one user-approved Gemini text inference across six STT chunks.
+  /// Exactly one user-approved Gemini text inference across all expected STT chunks.
   Future<String> reviewWholeTranscript({
     required String apiKey,
     required String model,
     required String sourceSha256,
     required List<LabSegmentedTextChunk> chunks,
+    required int expectedCount,
     required String participants,
     required String glossary,
   }) {
     final input = checkWholeInput(
       sourceSha256: sourceSha256, chunks: chunks,
+      expectedCount: expectedCount,
       participants: participants, glossary: glossary,
     );
     return _generate(
       apiKey: apiKey, model: model, maxOutputTokens: 8192,
       inputLimit: maxWholeRequestChars, wholeReview: true,
       text: input,
-      systemPrompt: '這六段為同一場會議的 Groq STT 原文。請依順序'
+      systemPrompt: '這些段落為同一場會議的 Groq STT 原文。請依順序'
           '整合成完整連續的繁體中文逐字稿，不可摘要或杜撰。'
           '相鄰段音訊約有兩秒重疊，以實際 overlap_before_ms 為準；'
           '只能移除能確認的重複內容，不確定就保留並標記'

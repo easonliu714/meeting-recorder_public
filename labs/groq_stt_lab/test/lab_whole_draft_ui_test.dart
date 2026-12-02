@@ -1,4 +1,6 @@
 import 'dart:io';
+import 'dart:convert';
+import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:groq_stt_lab/lab_audio_pipeline.dart';
@@ -6,8 +8,10 @@ import 'package:groq_stt_lab/lab_groq_ai_review_panel.dart';
 import 'package:groq_stt_lab/lab_whole_draft_store.dart';
 
 const sourceSha = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
-final sixHashes = List<String>.generate(6, (i) =>
-    List.filled(64, (i + 1).toString()).join());
+final sixRaw = List<String>.generate(6, (i) =>
+    jsonEncode({'text': '測試第$i段', 'segments': []}));
+final sixHashes = sixRaw.map((s) =>
+    sha256.convert(utf8.encode(s)).toString()).toList();
 final stages = List<LabStagedChunk>.generate(6, (i) => LabStagedChunk(
     file: File('chunk.wav'),
     byteCount: 1920044,
@@ -31,7 +35,7 @@ void main() {
       body: SingleChildScrollView(child: LabGroqAiReviewPanel(
         staged: stages,
         sourceSha256: sourceSha,
-        savedRawByIndex: const {},
+        savedRawByIndex: {for (var i = 0; i < sixRaw.length; i++) i: sixRaw[i]},
         savedRawShaByIndex: {
           for (var i = 0; i < sixHashes.length; i++) i: sixHashes[i],
         },
