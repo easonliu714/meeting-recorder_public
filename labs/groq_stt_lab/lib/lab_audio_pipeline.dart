@@ -6,6 +6,7 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter/services.dart';
 
 import 'groq_wav_pcm_splitter.dart';
+import 'groq_wav_balanced_core_plan.dart';
 
 enum LabAudioKind { wavPcm16, mp3, aacM4a }
 
@@ -47,7 +48,10 @@ final class LabCompressedWindowPlanner {
   static const int minimumSourceMs = 10;
   static const int maxWindows = 300;
 
-  static List<LabAudioWindow> plan(int durationUs) {
+  static List<LabAudioWindow> plan(int durationUs, {int contextMs = overlapMs}) {
+    if (!const {2000, 5000}.contains(contextMs)) {
+      throw StateError('LAB_AUDIO_OVERLAP_POLICY_HOLD');
+    }
     if (durationUs < minimumSourceMs * 1000 ||
         durationUs > 48 * 3600 * 1000000) {
       throw StateError('LAB_AUDIO_DURATION_HOLD');
@@ -61,9 +65,9 @@ final class LabCompressedWindowPlanner {
     for (var i = 0; i < count; i++) {
       final start = durationMs * i ~/ count;
       final end = durationMs * (i + 1) ~/ count;
-      final wireStart = i == 0 ? 0 : start - overlapMs;
+      final wireStart = i == 0 ? 0 : start - contextMs;
       if (start < 0 || end <= start || wireStart < 0 ||
-          end - wireStart > maximumCoreMs + overlapMs ||
+          end - wireStart > maximumCoreMs + contextMs ||
           (end - wireStart) * 32 + 44 >= 22500000) {
         throw StateError('LAB_AUDIO_WINDOW_LIMIT_HOLD');
       }
@@ -142,7 +146,11 @@ final class LabStagedChunk {
 final class LabCompressedChunkChain {
   const LabCompressedChunkChain._();
 
-  static void verify(List<LabStagedChunk> chunks, int durationMs) {
+  static void verify(List<LabStagedChunk> chunks, int durationMs,
+      {int contextMs = LabCompressedWindowPlanner.overlapMs}) {
+    if (!const {2000, 5000}.contains(contextMs)) {
+      throw StateError('LAB_AUDIO_OVERLAP_POLICY_HOLD');
+    }
     if (chunks.isEmpty || durationMs < 10 ||
         chunks.length > LabCompressedWindowPlanner.maxWindows) {
       throw StateError('LAB_AUDIO_CHAIN_CLOCK_HOLD');
@@ -151,7 +159,7 @@ final class LabCompressedChunkChain {
     for (var i = 0; i < chunks.length; i++) {
       final c = chunks[i];
       final wireStart =
-          i == 0 ? 0 : last - LabCompressedWindowPlanner.overlapMs;
+          i == 0 ? 0 : last - contextMs;
       if (c.coreStartMs != last || c.coreEndMs <= last ||
           c.wireStartMs != wireStart || c.wireEndMs != c.coreEndMs ||
           c.byteCount < 45 || c.byteCount >= 22500000 ||
@@ -287,8 +295,12 @@ final class LabAudioPipeline {
     required String sourceSha,
     required Directory wavOutputRoot,
     required Directory nativeCacheRoot,
+    int overlapSeconds = GroqWavBalancedCorePlanner.newOverlapSeconds,
     bool Function()? cancellationRequested,
   }) async {
+    if (!GroqWavBalancedCorePlanner.supportsOverlap(overlapSeconds)) {
+      throw StateError('LAB_AUDIO_OVERLAP_POLICY_HOLD');
+    }
     void checkCancelled() {
       if (cancellationRequested?.call() == true) {
         throw StateError('LAB_AUDIO_CANCELLED');
@@ -307,6 +319,7 @@ final class LabAudioPipeline {
       // never within the same parent cache to avoid SOURCE_IN_CACHE.
       final parts = await GroqWavPcmSplitter.stage(
           source: source, cacheRoot: wavOutputRoot,
+          overlapSeconds: overlapSeconds,
           cancellationRequested: cancellationRequested);
       for (final part in parts) {
         final bytes = await part.file.length();
@@ -336,7 +349,8 @@ final class LabAudioPipeline {
               probe.mime != 'audio/mp4a-latm')) {
         throw StateError('LAB_COMPRESSED_PROBE_CONTRACT_HOLD');
       }
-      final windows = LabCompressedWindowPlanner.plan(durationUs);
+      final windows = LabCompressedWindowPlanner.plan(durationUs,
+          contextMs: overlapSeconds * 1000);
       final sourceBytes = await source.length();
       final allowedDir = Directory(
           '${nativeCacheRoot.path}${Platform.pathSeparator}groq_lab_native_pcm');
@@ -431,7 +445,8 @@ final class LabAudioPipeline {
       if (durationUs == null) {
         throw StateError('LAB_COMPRESSED_PROBE_CONTRACT_HOLD');
       }
-      LabCompressedChunkChain.verify(result, durationUs ~/ 1000);
+      LabCompressedChunkChain.verify(result, durationUs ~/ 1000,
+          contextMs: overlapSeconds * 1000);
     }
     if (await digest(source) != sourceSha) {
       throw StateError('LAB_SOURCE_CHANGED_AFTER_STAGE');

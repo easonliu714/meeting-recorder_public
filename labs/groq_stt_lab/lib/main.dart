@@ -767,7 +767,7 @@ class _GroqLabHomeState extends State<GroqLabHome> with WidgetsBindingObserver {
     _debug.record('STAGE_CANCEL_REQUESTED');
   }
 
-  Future<void> _stageAudio() async {
+  Future<void> _stageAudio({int overlapSeconds = 5}) async {
     final input = _selectedSource;
     final sha = _originalSha;
     final probe = _sourceProbe;
@@ -797,6 +797,7 @@ class _GroqLabHomeState extends State<GroqLabHome> with WidgetsBindingObserver {
         wavOutputRoot: Directory(
             '${support.path}${Platform.pathSeparator}groq_lab_wav_chunks_v2'),
         nativeCacheRoot: temporary,
+        overlapSeconds: overlapSeconds,
         cancellationRequested: () => _cancelStagingRequested,
       );
       if (!mounted) return;
@@ -821,7 +822,7 @@ class _GroqLabHomeState extends State<GroqLabHome> with WidgetsBindingObserver {
       if (staged.length > 1) {
         _debug.record('STAGE_MULTIWINDOW_OK', {
           'chunks': staged.length,
-          'overlap_ms': 2000,
+          'overlap_ms': staged[1].coreStartMs - staged[1].wireStartMs,
           'final_core_end_ms': staged.last.coreEndMs,
         });
       }
@@ -830,6 +831,7 @@ class _GroqLabHomeState extends State<GroqLabHome> with WidgetsBindingObserver {
       setState(() {
         _chunks = staged;
         _status = '已完成 ${staged.length} 段本地音訊切檔／轉檔。'
+            ' 重疊：${staged.length == 1 ? 0 : overlapSeconds} 秒。'
             ' 沒有 Groq HTTP 上傳或 STT。';
       });
     } catch (e) {
@@ -1107,6 +1109,13 @@ class _GroqLabHomeState extends State<GroqLabHome> with WidgetsBindingObserver {
               onPressed: _busy || _selectedSource == null
                   ? null : _stageAudio,
               child: const Text('離線轉檔與切檔'),
+            ),
+            const Text('新切段預設 5 秒重疊；舊 ZIP 請使用相同來源與舊 2 秒策略。'),
+            OutlinedButton(
+              key: const Key('stage-audio-legacy'),
+              onPressed: _busy || _selectedSource == null ? null :
+                  () => _stageAudio(overlapSeconds: 2),
+              child: const Text('舊版 2 秒重疊切檔（ZIP 相容）'),
             ),
             if (_stagingAudio)
               OutlinedButton.icon(

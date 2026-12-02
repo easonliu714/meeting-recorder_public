@@ -42,6 +42,25 @@ void main() {
     if (await root.exists()) await root.delete(recursive: true);
   });
 
+  test('v53 five-second physical overlap preserves exact source bytes', () async {
+    final source = File(root.path + '/v53.wav');
+    final original = wav16(seconds: 20);
+    await source.writeAsBytes(original);
+    final parts = await GroqWavPcmSplitter.stage(source: source,
+      cacheRoot: Directory(root.path + '/five'), maxBytes: 250000,
+      overlapSeconds: 5);
+    expect(parts, hasLength(2));
+    expect(parts[1].coreStartFrame - parts[1].wireStartFrame, 40000);
+    final a = await parts[0].file.readAsBytes();
+    final b = await parts[1].file.readAsBytes();
+    expect(a.sublist(a.length - 80000), b.sublist(44, 80044));
+    expect(parts.last.coreEndFrame, 160000);
+    expect(await source.readAsBytes(), original);
+    await expectLater(GroqWavPcmSplitter.verifyPhysicalStage(
+      parts: parts, expectedTotalFrames: 160000, sampleRate: 8000,
+      channels: 1, overlapSeconds: 2), throwsStateError);
+  });
+
   test('WAV physical 8s source creates real bounded core chunks with 2s overlap', () async {
     final input = File(root.path + '/source.wav');
     final original = wav16();

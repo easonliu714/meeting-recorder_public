@@ -18,6 +18,19 @@ GroqChunkClock c({
   wireStartMs: wireStart, wireEndMs: wireEnd, byteCount: bytes);
 
 void main() {
+  test('v53 five-second global clock and mixed overlap reject', () {
+    final first = c(duration: 360000);
+    final second = c(duration: 360000, coreStart: 120000, coreEnd: 240000,
+      wireStart: 115000, wireEnd: 240000);
+    final third = c(duration: 360000, coreStart: 240000, coreEnd: 360000,
+      wireStart: 235000, wireEnd: 360000);
+    GroqChunkClockContract.verify([first, second, third]);
+    expect(GroqChunkClockContract.globalTimeMs(second, 5000), 120000);
+    expect(() => GroqChunkClockContract.verify([first, second,
+      c(duration: 360000, coreStart: 240000, coreEnd: 360000,
+        wireStart: 238000, wireEnd: 360000)]), throwsStateError);
+  });
+
   test('L2C two adjacent windows preserve core and 2s wire overlap', () {
     final chunks = [
       c(), c(coreStart: 120000, coreEnd: 240000,

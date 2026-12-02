@@ -141,7 +141,7 @@ final class LabSegmentedSttBundle {
         Uint8List.fromList(utf8.encode(glossary));
     files['instructions.txt'] = Uint8List.fromList(utf8.encode(
       '這是多段 STT 原文，依 Chunk 編號與 Core/Wire 時間排序。'
-      '相鄰音訊可能約有 2 秒重疊，以 manifest 實際 overlap_before_ms 為準。'
+      '相鄰音訊可能重疊，以 manifest 實際 overlap_before_ms 為準。'
       '不得直接刪掉每段開頭固定秒數；只去除明確可確認的重複。'
       '參考使用者提供的與會人員／字典修正名稱與用詞，但不得捏造發言、'
       '臆測說話者或消除不確定內容。保留各段原文與來源對照，'

@@ -42,7 +42,12 @@ final class GroqWavBalancedCorePlanner {
   static const int strictWireCeiling = 22500000;
   // Advisory 10-second reference, never a hard Groq admission minimum.
   static const int advisoryCoreSeconds = 10;
+  // Low-level legacy default retained for reproducible historical plans.
+  // New Lab staging explicitly selects the five-second policy.
   static const int overlapSeconds = 2;
+  static const int newOverlapSeconds = 5;
+  static bool supportsOverlap(int seconds) =>
+      seconds == overlapSeconds || seconds == newOverlapSeconds;
   static const int maximumCoreSeconds = 700;
   static const int maximumWindows = 1000;
 
@@ -51,10 +56,12 @@ final class GroqWavBalancedCorePlanner {
     required int sampleRate,
     required int channels,
     int maxBytes = defaultWireBudget,
+    int contextSeconds = overlapSeconds,
   }) {
     if (sampleRate < 8000 || sampleRate > 384000 ||
         channels < 1 || channels > 2 || totalFrames <= 0 ||
-        maxBytes < 65536 || maxBytes > strictWireCeiling) {
+        maxBytes < 65536 || maxBytes > strictWireCeiling ||
+        !supportsOverlap(contextSeconds)) {
       throw StateError('INVALID_PCM_OR_BYTE_POLICY');
     }
     // Groq official input lower bound is 0.01 seconds, not 10 seconds.
@@ -63,7 +70,7 @@ final class GroqWavBalancedCorePlanner {
       throw StateError('GROQ_MINIMUM_AUDIO_LENGTH');
     }
     final frameAlign = channels * 2;
-    final overlapFrames = sampleRate * overlapSeconds;
+    final overlapFrames = sampleRate * contextSeconds;
     // bytes + 44 < maxBytes; hence maximum data frames below.
     final wireCapacity = (maxBytes - 45) ~/ frameAlign;
     final maximumCoreFrames = sampleRate * maximumCoreSeconds;
@@ -134,7 +141,7 @@ final class GroqWavBalancedCorePlanner {
       if (wireStart < 0 || end > totalFrames ||
           wireBytes >= maxBytes || wireBytes >= strictWireCeiling ||
           sizes[i] > maximumCoreFrames ||
-          wireFrames > sampleRate * (maximumCoreSeconds + overlapSeconds)) {
+          wireFrames > sampleRate * (maximumCoreSeconds + contextSeconds)) {
         throw StateError('BALANCED_WAV_BOUNDARY_HOLD');
       }
       windows.add(GroqBalancedWavWindow(

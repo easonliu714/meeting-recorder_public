@@ -166,15 +166,16 @@ class GroqWavPcmSplitter {
 
   /// Verify actual staged WAV files before handing them to any consumer.
   /// A pure frame plan is insufficient: the physical headers, file lengths,
-  /// 2-second context and complete source Core coverage must also agree.
+  /// selected 2s/5s context and complete source Core coverage must also agree.
   /// This only reads new staged files and never changes the original source.
   static Future<void> verifyPhysicalStage({
     required List<GroqWavPart> parts,
     required int expectedTotalFrames,
     required int sampleRate,
     required int channels,
+    int overlapSeconds = GroqWavBalancedCorePlanner.overlapSeconds,
   }) async {
-    if (parts.isEmpty || expectedTotalFrames <= 0 ||
+    if (!GroqWavBalancedCorePlanner.supportsOverlap(overlapSeconds) || parts.isEmpty || expectedTotalFrames <= 0 ||
         sampleRate < 8000 || sampleRate > 384000 ||
         channels < 1 || channels > 2) {
       throw StateError('WAV_PHYSICAL_CLOCK_OR_BYTES_HOLD');
@@ -182,7 +183,7 @@ class GroqWavPcmSplitter {
     var nextCore = 0;
     for (var i = 0; i < parts.length; i++) {
       final part = parts[i];
-      final wireStart = i == 0 ? 0 : nextCore - 2 * sampleRate;
+      final wireStart = i == 0 ? 0 : nextCore - overlapSeconds * sampleRate;
       if (part.sampleRate != sampleRate ||
           part.coreStartFrame != nextCore ||
           part.coreEndFrame <= nextCore ||
@@ -250,7 +251,7 @@ class GroqWavPcmSplitter {
   /// H02B changed stage(): use minimum-count balanced Core windows, with
   /// no artificial Groq 10-second minimum; short tails are rebalanced,
   /// all actual wire WAV bytes strictly less than 22,500,000, <=700s Core,
-  /// exactly 2s contextual overlap; never drop or rewrite the source Part.
+  /// exactly selected 2s/5s contextual overlap; never drop or rewrite the source Part.
   static Future<List<GroqWavPart>> stage({
     required File source,
     required Directory cacheRoot,
@@ -260,7 +261,7 @@ class GroqWavPcmSplitter {
   }) async {
     if (maxBytes < 65536 ||
         maxBytes > GroqWavBalancedCorePlanner.strictWireCeiling ||
-        overlapSeconds != 2) {
+        !GroqWavBalancedCorePlanner.supportsOverlap(overlapSeconds)) {
       throw StateError('INVALID_BYTE_OVERLAP_POLICY');
     }
     if (cancellationRequested?.call() == true) {
@@ -281,6 +282,7 @@ class GroqWavPcmSplitter {
         sampleRate: p.sampleRate,
         channels: p.channels,
         maxBytes: maxBytes,
+        contextSeconds: overlapSeconds,
       );
       owned = await cacheRoot.createTemp('groq_pcm_staged_');
       final result = <GroqWavPart>[];
@@ -329,6 +331,7 @@ class GroqWavPcmSplitter {
         expectedTotalFrames: p.size ~/ p.align,
         sampleRate: p.sampleRate,
         channels: p.channels,
+        overlapSeconds: overlapSeconds,
       );
       return result;
     } catch (_) {

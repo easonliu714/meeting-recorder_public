@@ -274,6 +274,21 @@ void main() {
         start: 5000000, end: 10000000, origin: 0), isFalse);
   });
 
+  test('v53 compressed plan five seconds and legacy two seconds', () {
+    for (final overlap in [2000, 5000]) {
+      final windows = LabCompressedWindowPlanner.plan(720000000,
+        contextMs: overlap);
+      expect(windows, hasLength(2));
+      expect(windows[1].coreStartMs, 360000);
+      expect(windows[1].wireStartMs, 360000 - overlap);
+      expect(windows[1].wireEndMs, 720000);
+      expect((windows[1].wireEndMs - windows[1].wireStartMs) * 32 + 44,
+        lessThan(22500000));
+    }
+    expect(() => LabCompressedWindowPlanner.plan(720000000,
+      contextMs: 3000), throwsStateError);
+  });
+
   test('long compressed files use contiguous 600s cores and 2s overlap', () {
     final windows = LabCompressedWindowPlanner.plan(2 * 3600 * 1000000);
     expect(windows.length, 12);

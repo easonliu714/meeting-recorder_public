@@ -454,7 +454,7 @@ final class LabGeminiFreeAiClient {
       text: input,
       systemPrompt: '這些段落為同一場會議的 Groq STT 原文。請依順序'
           '整合成完整連續的繁體中文逐字稿，不可摘要或杜撰。'
-          '相鄰段音訊約有兩秒重疊，以實際 overlap_before_ms 為準；'
+          '相鄰段音訊可能重疊，以實際 overlap_before_ms 為準；'
           '只能移除能確認的重複內容，不確定就保留並標記'
           '[重疊待複核]。參考名單和專業詞彙修正確定的字詞，'
           '無法從語音確認的怪異外語或非會議內容應原樣保留並標記'
@@ -501,7 +501,7 @@ final class LabGeminiFreeAiClient {
       model: model,
       maxOutputTokens: 8192,
       systemPrompt: '你正在產生多段 STT 的可人工複核草稿。'
-          '相鄰音訊可能約有兩秒重疊，請依實際 overlap_before_ms 判斷。'
+          '相鄰音訊可能重疊，請依實際 overlap_before_ms 判斷。'
           '只輸出當前 Chunk 的修訂文字，不輸出上下段上下文。'
           '僅刪除可明確確認的重複字句，不確定就保留並標示[重疊待複核]。'
           '依用戶提供的與會者、專業字典修正明確錯字和標點。'

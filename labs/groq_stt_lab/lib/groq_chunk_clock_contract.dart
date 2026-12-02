@@ -29,8 +29,8 @@ class GroqChunkClock {
 }
 
 /// Validate actual Part identity/offset and guaranteed core coverage.
-/// Overlap has exactly 2000ms unless source begins earlier than that.
-/// H04B strict <22.5MB physical WAV/AAC wire and <=702s core+overlap.
+/// Overlap has consistently 2000ms or 5000ms unless source begins earlier than that.
+/// H04B strict <22.5MB physical WAV/AAC wire and <=705s core+overlap.
 class GroqChunkClockContract {
   static void verify(List<GroqChunkClock> chunks) {
     if (chunks.isEmpty) throw StateError('NO_CHUNKS');
@@ -41,6 +41,9 @@ class GroqChunkClockContract {
     var expectedCoreStart = 0;
     var previousGlobalEnd = 0;
     final seenPartIds = <String>{};
+    // A complete plan must use one consistent supported overlap policy.
+    // Preserve old exact 2s plans; do not accept arbitrary mixed overlaps.
+    final policies = <int>{2000, 5000};
 
     for (final c in chunks) {
       if (c.partId.trim().isEmpty || c.partSha256.length != 64 ||
@@ -54,7 +57,7 @@ class GroqChunkClockContract {
               GroqWavBalancedCorePlanner.maximumCoreSeconds * 1000 ||
           c.wireStartMs < 0 || c.wireEndMs != c.coreEndMs ||
           c.wireStartMs > c.coreStartMs ||
-          c.wireEndMs - c.wireStartMs > (GroqWavBalancedCorePlanner.maximumCoreSeconds + GroqWavBalancedCorePlanner.overlapSeconds) * 1000 ||
+          c.wireEndMs - c.wireStartMs > (GroqWavBalancedCorePlanner.maximumCoreSeconds + GroqWavBalancedCorePlanner.newOverlapSeconds) * 1000 ||
           c.byteCount <= 0 || c.byteCount >= GroqWavBalancedCorePlanner.strictWireCeiling) {
         throw StateError('INVALID_SOURCE_OR_CHUNK_CONTRACT');
       }
@@ -86,9 +89,9 @@ class GroqChunkClockContract {
       if (c.coreStartMs != expectedCoreStart) {
         throw StateError('CHUNK_CORE_GAP_OR_COLLISION');
       }
-      final expectedWireStart =
-          c.coreStartMs > 2000 ? c.coreStartMs - 2000 : 0;
-      if (c.wireStartMs != expectedWireStart) {
+      policies.removeWhere((ms) => c.wireStartMs !=
+          (c.coreStartMs > ms ? c.coreStartMs - ms : 0));
+      if (policies.isEmpty) {
         throw StateError('CHUNK_WIRE_OVERLAP_MISMATCH');
       }
       if (c.globalCoreStartMs != previousGlobalEnd) {
