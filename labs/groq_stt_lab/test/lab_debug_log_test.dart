@@ -181,7 +181,7 @@ void main() {
   });
 
   test('exported filename is derived from actual APK identity', () {
-    expect(LabBuildInfo.exportNameStem, 'groq_lab_v0_4_46_build51');
+    expect(LabBuildInfo.exportNameStem, 'groq_lab_v0_4_47_build52');
   });
 
   test('exported diagnostic is versioned, bounded and never includes paths', () {
@@ -191,9 +191,9 @@ void main() {
     journal.record('SOURCE_PROBE_HOLD',
         {'code': 'LAB_AUDIO_UNSUPPORTED_CODEC', 'token': 'Bearer secret'});
     final text = journal.snapshot();
-    expect(text, contains('build_version=0.4.46+51'));
+    expect(text, contains('build_version=0.4.47+52'));
     expect(text, contains('source_commit='));
-    expect(text, contains('app_id=com.example.meeting_recorder.public_lab_v51.groq_stt_lab'));
+    expect(text, contains('app_id=com.example.meeting_recorder.public_lab_v52.groq_stt_lab'));
     expect(text, contains('SOURCE_PROBE_OK'));
     expect(text, contains('code=LAB_AUDIO_UNSUPPORTED_CODEC'));
     expect(text, contains('path=REDACTED'));

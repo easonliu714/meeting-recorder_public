@@ -1,4 +1,4 @@
-package com.example.meeting_recorder.public_lab_v51.groq_stt_lab
+package com.example.meeting_recorder.public_lab_v52.groq_stt_lab
 
 import java.io.File
 import java.io.FileOutputStream

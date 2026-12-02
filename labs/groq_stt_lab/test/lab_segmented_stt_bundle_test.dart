@@ -13,8 +13,8 @@ import 'package:groq_stt_lab/lab_segmented_stt_zip_import.dart';
 const sourceSha = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
 const wireSha = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
 
-List<LabStagedChunk> stages() => [
-  for (var i = 0; i < 3; i++)
+List<LabStagedChunk> stages([int count = 3]) => [
+  for (var i = 0; i < count; i++)
     LabStagedChunk(
       file: File('fixture_chunk_$i.wav'),
       byteCount: 1920044,
@@ -182,6 +182,58 @@ void main() {
     expect(() => LabSegmentedSttZipImport.parse(
       zipBytes: forgedZip, staged: stages(), sourceSha256: sourceSha,
     ), throwsStateError);
+  });
+
+  test('dynamic 1/12-chunk ZIP roundtrip and partial prefix retain identity', () {
+    for (final count in [1, 12]) {
+      final source = {for (var i = 0; i < count; i++) i: raw('合成測試第${i + 1}段')};
+      final bundle = LabSegmentedSttBundle.build(
+        staged: stages(count), sourceSha256: sourceSha,
+        savedRawByIndex: source, savedRawShaByIndex: hashes(source));
+      final imported = LabSegmentedSttZipImport.parse(zipBytes: bundle.encodeZip(),
+        staged: stages(count), sourceSha256: sourceSha);
+      expect(imported.count, count);
+      expect(imported.rawByIndex, source);
+      expect(imported.shaByIndex, hashes(source));
+      if (count > 1) {
+        final partial = Map<int, String>.of(source)..remove(count - 1);
+        final partialBundle = LabSegmentedSttBundle.build(
+          staged: stages(count), sourceSha256: sourceSha,
+          savedRawByIndex: partial, savedRawShaByIndex: hashes(partial));
+        expect(partialBundle.complete, isFalse);
+        expect(LabSegmentedSttZipImport.parse(zipBytes: partialBundle.encodeZip(),
+          staged: stages(count), sourceSha256: sourceSha).count, count - 1);
+      }
+    }
+  });
+
+  testWidgets('offline preflight checks full and incomplete 12-chunk inputs without keys',
+      (tester) async {
+    final all = {for (var i = 0; i < 12; i++) i: raw('合成測試第${i + 1}段')};
+    for (final count in [12, 11]) {
+      final saved = Map<int, String>.fromEntries(all.entries.take(count));
+      await tester.pumpWidget(MaterialApp(home: Scaffold(
+        body: SingleChildScrollView(child: LabGroqAiReviewPanel(
+          key: ValueKey(count), staged: stages(12), sourceSha256: sourceSha,
+          savedRawByIndex: saved, savedRawShaByIndex: hashes(saved),
+          restoreDraftForTest: (_, __) async => null,
+        )),
+      )));
+      await tester.tap(find.byKey(const Key('ai-review-panel')));
+      await tester.pumpAndSettle();
+      final preflight = find.byKey(const Key('ai-check-whole-offline'));
+      await tester.ensureVisible(preflight);
+      await tester.tap(preflight);
+      await tester.pumpAndSettle();
+      expect(find.textContaining(count == 12
+          ? '離線全文輸入 PASS：12/12'
+          : '離線全文輸入 HOLD：'), findsOneWidget);
+      expect(find.textContaining('未發出 Provider 請求'), findsOneWidget);
+      expect(find.text('全文一次分析（12 段文字／無時間戳）'), findsOneWidget);
+      expect(tester.widget<FilledButton>(
+        find.byKey(const Key('ai-run-whole'))).onPressed, isNull);
+      expect(tester.takeException(), isNull);
+    }
   });
 
   testWidgets('AI send disabled until key, Free confirmation and model test',
