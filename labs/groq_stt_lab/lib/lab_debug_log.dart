@@ -9,9 +9,9 @@ import 'package:share_plus/share_plus.dart';
 /// Stable build identity shown to Owner and embedded in every exported log.
 final class LabBuildInfo {
   const LabBuildInfo._();
-  static const versionName = '0.4.47';
-  static const versionCode = 52;
-  static const applicationId = 'com.example.meeting_recorder.public_lab_v52.groq_stt_lab';
+  static const versionName = '0.4.48';
+  static const versionCode = 53;
+  static const applicationId = 'com.example.meeting_recorder.public_lab_v53.groq_stt_lab';
   static const sourceSha = String.fromEnvironment('LAB_BUILD_SHA', defaultValue: 'UNPINNED_LOCAL');
   static String get exportNameStem =>
       'groq_lab_v' + versionName.replaceAll('.', '_') +
