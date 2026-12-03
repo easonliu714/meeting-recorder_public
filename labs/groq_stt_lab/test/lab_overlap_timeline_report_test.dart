@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:groq_stt_lab/lab_audio_pipeline.dart';
 import 'package:groq_stt_lab/lab_groq_ai_review_panel.dart';
 import 'package:groq_stt_lab/lab_overlap_timeline_report.dart';
+import 'package:groq_stt_lab/lab_gemini_source_mapping.dart';
 import 'package:groq_stt_lab/lab_segmented_stt_bundle.dart';
 import 'package:groq_stt_lab/lab_segmented_stt_zip_import.dart';
 
@@ -33,6 +34,67 @@ LabOverlapPartInput input(String sha, int offset, List<LabStagedChunk> s,
         unverifiedImportedZip: true));
 
 void main() {
+  test('v54 ordered ID mapping preserves source time and pair provenance', () {
+    final sha = digest('source'), s = stages(2, 5000);
+    final p = input(sha, 0, s, {
+      0: jsonEncode({'text':'重複', 'segments':[
+        {'start':10, 'end':11, 'text':'重複'},
+        {'start':59, 'end':59.8, 'text':'重複'}]}),
+      1: raw(4, 4.8, '重複'),
+    });
+    final report = LabOverlapTimelineReport.build([p]);
+    final request = jsonDecode(LabGeminiSourceMapping.requestJson(report)) as Map;
+    expect((request['sources'] as List).map((s) => s['id']), ['R001', 'R002']);
+    final result = LabGeminiSourceMapping.parse(report, jsonEncode({
+      'schema': LabGeminiSourceMapping.schema,
+      'source_sha256': report.sourceBindingSha256,
+      'segments': [
+        {'source_ids':['R001'], 'text':'重複'},
+        {'source_ids':['R002'], 'text':'重複'},
+      ],
+    }));
+    expect(result.rows.map((r) => r.startMs), [10000, 59000]);
+    expect(result.rows.map((r) => r.endMs), [11000, 59800]);
+    expect(report.resolution.original.length, 3);
+    expect(report.resolution.pairs.single.contextCandidateIndex, 2);
+    expect(() => result.rows.clear(), throwsUnsupportedError);
+    expect(() => report.resolution.original.clear(), throwsUnsupportedError);
+  });
+
+  test('v54 fail-closed JSON, binding, coverage, clocks and unresolved evidence', () {
+    final s = stages(2, 5000), sha = digest('source');
+    final report = LabOverlapTimelineReport.build([input(sha, 0, s, {
+      0:raw(58, 59, '原始'), 1:raw(3, 4, '不同'),
+    })]);
+    Map<String,Object?> response(List<Object?> rows, {String? binding}) => {
+      'schema':LabGeminiSourceMapping.schema,
+      'source_sha256':binding ?? report.sourceBindingSha256,
+      'segments':rows,
+    };
+    final a = {'source_ids':['R001'], 'text':'原始'};
+    final b = {'source_ids':['R002'], 'text':'不同'};
+    final valid = response([a,b]);
+    expect(LabGeminiSourceMapping.parse(report, jsonEncode(valid)).rows.length, 2);
+    for (final bad in [
+      response([a]),
+      response([a,a]),
+      response([b,a]),
+      response([a,{'source_ids':['R999'],'text':'不同'}]),
+      response([a,b], binding:digest('other')),
+      response([a,{...b, 'start_ms':123}]),
+      response([a,{...b, 'text':'AI 修改'}]),
+      response([{'source_ids':['R001','R002'],'text':'合併'}]),
+    ]) {
+      expect(() => LabGeminiSourceMapping.parse(report, jsonEncode(bad)), throwsStateError);
+    }
+    expect(() => LabGeminiSourceMapping.parse(report, '{'), throwsStateError);
+    final other = LabOverlapTimelineReport.build([input(digest('other'), 0, s, {
+      0:raw(58, 59, '原始'), 1:raw(3, 4, '不同'),
+    })]);
+    expect(() => LabGeminiSourceMapping.parse(other, jsonEncode(valid)), throwsStateError);
+  });
+
+
   test('v53 source-bound 5s and 2s pairs retain original and reject wrong plan', () {
     for (final overlap in [2000, 5000]) {
       final s = stages(2, overlap);

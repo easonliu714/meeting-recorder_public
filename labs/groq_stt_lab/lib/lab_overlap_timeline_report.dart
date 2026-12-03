@@ -27,12 +27,16 @@ final class LabOverlapPartInput {
 /// A reversible offline review, not a final transcript or acoustic proof.
 final class LabOverlapTimelineReport {
   const LabOverlapTimelineReport._(this.originalCount, this.pairCount,
-      this.derivedCount, this.unresolvedContextCount, this.text);
+      this.derivedCount, this.unresolvedContextCount, this.text, this.resolution);
   final int originalCount;
   final int pairCount;
   final int derivedCount;
   final int unresolvedContextCount;
   final String text;
+  /// Immutable source candidates, pair provenance and chronological retained
+  /// candidates from the same checked report; never reconstructed from TXT.
+  final GroqOverlapResolution resolution;
+  String get sourceBindingSha256 => sha256.convert(utf8.encode(text)).toString();
   static const maxRawBytes = 28 * 1024 * 1024;
   static const maxSegments = 20000;
   static final _sha = RegExp(r'^[a-f0-9]{64}$');
@@ -171,7 +175,7 @@ final class LabOverlapTimelineReport {
       out.writeln(line(s));
     }
     return LabOverlapTimelineReport._(result.original.length,
-        result.pairs.length, result.derived.length, unresolved, out.toString());
+        result.pairs.length, result.derived.length, unresolved, out.toString(), result);
   }
 
   static String _clock(int ms) =>
