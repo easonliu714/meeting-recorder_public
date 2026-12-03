@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -34,6 +35,83 @@ LabOverlapPartInput input(String sha, int offset, List<LabStagedChunk> s,
         unverifiedImportedZip: true));
 
 void main() {
+  testWidgets('v54 offline mapping validates and exports local times and Raw text',
+      (tester) async {
+    final sha = digest('source'), s = stages(1, 5000);
+    final r = {0:raw(10, 11, '原文')};
+    final report = LabOverlapTimelineReport.build([input(sha, 0, s, r)]);
+    String? exported;
+    var response = jsonEncode({
+      'schema': LabGeminiSourceMapping.schema,
+      'source_sha256': report.sourceBindingSha256,
+      'segments': [{'source_ids':['R001'], 'text':'修正稿'}],
+    });
+    await tester.pumpWidget(MaterialApp(home: Scaffold(
+      body: SingleChildScrollView(child: LabGroqAiReviewPanel(
+        staged: s, sourceSha256: sha, savedRawByIndex: r,
+        savedRawShaByIndex: hashes(r), restoreDraftForTest: (_, __) async => null,
+        readMappingJsonForTest: () async => response,
+        shareMappingForTest: (text) async { exported = text; },
+      )),
+    )));
+    await tester.tap(find.byKey(const Key('ai-review-panel')));
+    await tester.pumpAndSettle();
+    final button = find.byKey(const Key('ai-import-mapping-offline'));
+    await tester.ensureVisible(button);
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+    final preview = tester.widget<SelectableText>(
+      find.byKey(const Key('ai-mapping-preview'))).data!;
+    expect(preview, contains('"start_ms":10000'));
+    expect(preview, contains('"end_ms":11000'));
+    expect(preview, contains('"original_texts":["原文"]'));
+    expect(preview, contains('修正稿'));
+    await tester.tap(find.text('匯出來源映射複核稿'));
+    await tester.pumpAndSettle();
+    expect(exported, preview);
+    expect(find.textContaining('離線來源映射 PASS'), findsOneWidget);
+    response = '{';
+    await tester.ensureVisible(button);
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('ai-mapping-preview')), findsNothing);
+    expect(find.textContaining('LAB_GEMINI_MAPPING_JSON_HOLD'), findsOneWidget);
+    expect(exported, preview);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('v54 changing source during picker rejects stale response',
+      (tester) async {
+    final sha = digest('source'), s = stages(1, 5000);
+    final r = {0:raw(10, 11, '原文')};
+    final report = LabOverlapTimelineReport.build([input(sha, 0, s, r)]);
+    final pending = Completer<String?>();
+    Widget page(String source) => MaterialApp(home: Scaffold(
+      body: SingleChildScrollView(child: LabGroqAiReviewPanel(
+        staged: s, sourceSha256: source, savedRawByIndex: r,
+        savedRawShaByIndex: hashes(r), restoreDraftForTest: (_, __) async => null,
+        readMappingJsonForTest: () => pending.future,
+      )),
+    ));
+    await tester.pumpWidget(page(sha));
+    await tester.tap(find.byKey(const Key('ai-review-panel')));
+    await tester.pumpAndSettle();
+    final button = find.byKey(const Key('ai-import-mapping-offline'));
+    await tester.ensureVisible(button);
+    await tester.tap(button);
+    await tester.pump();
+    await tester.pumpWidget(page(digest('other')));
+    pending.complete(jsonEncode({
+      'schema': LabGeminiSourceMapping.schema,
+      'source_sha256': report.sourceBindingSha256,
+      'segments': [{'source_ids':['R001'], 'text':'原文'}],
+    }));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('ai-mapping-preview')), findsNothing);
+    expect(find.textContaining('LAB_GEMINI_MAPPING_SOURCE_HOLD'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   test('v54 ordered ID mapping preserves source time and pair provenance', () {
     final sha = digest('source'), s = stages(2, 5000);
     final p = input(sha, 0, s, {

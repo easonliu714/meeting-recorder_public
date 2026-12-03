@@ -16,6 +16,7 @@ import 'lab_whole_draft_store.dart';
 import 'lab_gemini_timestamped_export.dart';
 import 'lab_overlap_timeline_report.dart';
 import 'lab_overlap_timeline_dialog.dart';
+import 'lab_gemini_source_mapping.dart';
 
 /// Explicit, text-only Gemini Free AI draft and user-initiated offline ZIP.
 /// Original immutable Raw receipts and Journal are never modified.
@@ -30,6 +31,8 @@ class LabGroqAiReviewPanel extends StatefulWidget {
     this.onDiagnostic,
     this.draftDirectory,
     this.restoreDraftForTest,
+    this.readMappingJsonForTest,
+    this.shareMappingForTest,
   });
 
   final List<LabStagedChunk> staged;
@@ -44,6 +47,9 @@ class LabGroqAiReviewPanel extends StatefulWidget {
   /// Production always uses the app-private SHA-verified disk store.
   final Future<LabRecoveredWholeDraft?> Function(String, List<String>)?
       restoreDraftForTest;
+  // OS picker/share are injectable for widget regression without platform I/O.
+  final Future<String?> Function()? readMappingJsonForTest;
+  final Future<void> Function(String)? shareMappingForTest;
 
   @override
   State<LabGroqAiReviewPanel> createState() => _LabGroqAiReviewPanelState();
@@ -428,6 +434,126 @@ class _LabGroqAiReviewPanelState extends State<LabGroqAiReviewPanel> {
     }
   }
 
+  // Rebuild from complete, SHA-verified evidence rather than trusting a
+  // previous dialog or a user-supplied response's source identity.
+  LabOverlapTimelineReport _mappingReport() {
+    final bundle = _bundle();
+    if (!bundle.complete || _rawFingerprints() == null) {
+      throw StateError('LAB_OVERLAP_SOURCE_OR_COMPLETE_HOLD');
+    }
+    return LabOverlapTimelineReport.build([
+      LabOverlapPartInput(sourceSha256: widget.sourceSha256,
+        logicalStartMs: 0, durationMs: widget.staged.last.coreEndMs,
+        staged: widget.staged, bundle: bundle),
+    ]);
+  }
+
+  void _requireMappingCurrent(LabOverlapTimelineReport before) {
+    if (_mappingReport().sourceBindingSha256 != before.sourceBindingSha256) {
+      throw StateError('LAB_GEMINI_MAPPING_SOURCE_HOLD');
+    }
+  }
+
+  Future<String?> _readMappingJson() async {
+    if (widget.readMappingJsonForTest != null) {
+      return widget.readMappingJsonForTest!();
+    }
+    final chosen = await FilePicker.platform.pickFiles(
+      type: FileType.custom, allowedExtensions: ['json'], withData: false);
+    if (chosen == null) return null;
+    final path = chosen.files.single.path;
+    if (path == null) throw StateError('LAB_GEMINI_MAPPING_INPUT_HOLD');
+    // Limit bytes at the read boundary, not only after decoding.
+    const cap = LabGeminiSourceMapping.maxJsonChars * 4;
+    final handle = await File(path).open();
+    try {
+      final bytes = await handle.read(cap + 1);
+      if (bytes.isEmpty || bytes.length > cap || await handle.length() != bytes.length) {
+        throw StateError('LAB_GEMINI_MAPPING_RESOURCE_HOLD');
+      }
+      return utf8.decode(bytes, allowMalformed: false);
+    } on FormatException {
+      throw StateError('LAB_GEMINI_MAPPING_JSON_HOLD');
+    } finally {
+      await handle.close();
+    }
+  }
+
+  Future<void> _shareMapping(String text) async {
+    if (widget.shareMappingForTest != null) {
+      await widget.shareMappingForTest!(text);
+      return;
+    }
+    final root = await getApplicationSupportDirectory();
+    final dir = Directory(root.path + Platform.pathSeparator +
+        'groq_lab_user_exports');
+    await dir.create(recursive: true);
+    final file = File(dir.path + Platform.pathSeparator + 'source_mapping_' +
+        DateTime.now().toUtc().microsecondsSinceEpoch.toString() + '.txt');
+    await file.writeAsString(text, flush: true);
+    await Share.shareXFiles([XFile(file.path, mimeType: 'text/plain')],
+        subject: '離線來源映射草稿（待人工複核）');
+  }
+
+  Future<void> _importMappingOffline() async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      final report = _mappingReport();
+      final json = await _readMappingJson();
+      if (!mounted) return;
+      if (json == null) {
+        setState(() => _status = '已取消離線來源映射匯入。');
+        return;
+      }
+      _requireMappingCurrent(report);
+      final mapping = LabGeminiSourceMapping.parse(report, json);
+      // Keep the proposal, local times and original source text separately.
+      // Never store it as a verified transcript or overwrite Raw.
+      final out = StringBuffer()
+        ..writeln('LAB_GEMINI_SOURCE_MAPPING_REVIEW_V1')
+        ..writeln('status=OFFLINE_IMPORTED_DRAFT_NOT_PROVIDER_VERIFIED')
+        ..writeln('source_sha256=' + mapping.sourceBindingSha256)
+        ..writeln('時間戳由已核對來源推導；原始 Raw 保留；AI 草稿待人工複核。');
+      for (final row in mapping.rows) {
+        out.writeln(jsonEncode({
+          'source_ids': row.sourceIds,
+          'start_ms': row.startMs,
+          'end_ms': row.endMs,
+          'text': row.text,
+          'original_texts': row.sourceCandidates.map((s) => s.rawText).toList(),
+        }));
+      }
+      final preview = out.toString();
+      setState(() => _status = '離線來源映射 PASS：' +
+          mapping.rows.length.toString() + ' 筆草稿；未發出 Provider 請求。');
+      final share = await showDialog<bool>(
+        context: context,
+        builder: (dialog) => AlertDialog(
+          title: const Text('離線來源映射複核'),
+          scrollable: true,
+          content: SizedBox(width: 520, child: SelectableText(preview,
+            key: const Key('ai-mapping-preview'))),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(dialog, false),
+              child: const Text('關閉')),
+            FilledButton(onPressed: () => Navigator.pop(dialog, true),
+              child: const Text('匯出來源映射複核稿')),
+          ],
+        ),
+      );
+      if (!mounted) return;
+      // Recheck even when dismissing the modal: stale input cannot be reused.
+      _requireMappingCurrent(report);
+      if (share == true) await _shareMapping(preview);
+    } catch (error) {
+      if (mounted) setState(() => _status =
+          '離線來源映射 HOLD：' + _code(error) + '；原始 Raw 保留。');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   void _checkWholeOffline() {
     try {
       final bundle = _bundle();
@@ -732,6 +858,12 @@ class _LabGroqAiReviewPanelState extends State<LabGroqAiReviewPanel> {
           key: const Key('ai-overlap-timeline'),
           onPressed: _busy || count == 0 ? null : _previewOverlapTimeline,
           child: const Text('離線檢視時間軸與重疊（不連線）'),
+        ),
+        OutlinedButton.icon(
+          key: const Key('ai-import-mapping-offline'),
+          onPressed: _busy || count == 0 ? null : _importMappingOffline,
+          icon: const Icon(Icons.folder_open),
+          label: const Text('離線匯入來源映射 JSON（不連線）'),
         ),
         FilledButton(
           key: const Key('ai-run-whole'),
