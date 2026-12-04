@@ -4,6 +4,10 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:groq_stt_lab/lab_gemini_free_ai_client.dart';
 import 'package:groq_stt_lab/lab_segmented_stt_bundle.dart';
+import 'package:crypto/crypto.dart';
+import 'package:groq_stt_lab/lab_audio_pipeline.dart';
+import 'package:groq_stt_lab/lab_overlap_timeline_report.dart';
+import 'package:groq_stt_lab/lab_gemini_source_mapping.dart';
 
 Uri loopback(HttpServer server) =>
     Uri.parse('http://127.0.0.1:' + server.port.toString() + '/v1beta/models');
@@ -21,7 +25,82 @@ const fixtureChunk = LabSegmentedTextChunk(
   wireStartMs: 58000, wireEndMs: 120000,
 );
 
+LabOverlapTimelineReport mappingFixture() {
+  String hash(String value) => sha256.convert(utf8.encode(value)).toString();
+  final source = hash('synthetic source');
+  final raw = jsonEncode({'text': '原文', 'segments': [
+    {'start': 10, 'end': 11, 'text': '原文'},
+  ]});
+  final staged = [LabStagedChunk(
+    file: File('synthetic.wav'), byteCount: 1920044,
+    sha256Hex: hash('synthetic wire'), coreStartMs: 0, coreEndMs: 60000,
+    wireStartMs: 0, wireEndMs: 60000,
+  )];
+  final bundle = LabSegmentedSttBundle.build(
+    staged: staged, sourceSha256: source,
+    savedRawByIndex: {0: raw}, savedRawShaByIndex: {0: hash(raw)},
+  );
+  return LabOverlapTimelineReport.build([LabOverlapPartInput(
+    sourceSha256: source, logicalStartMs: 0, durationMs: 60000,
+    staged: staged, bundle: bundle,
+  )]);
+}
+
 void main() {
+  test('structured mapping sends one bounded text request and validates reply',
+      () async {
+    final report = mappingFixture();
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    var calls = 0;
+    var badBinding = false;
+    server.listen((req) async {
+      calls++;
+      expect(req.method, 'POST');
+      expect(req.uri.path, '/v1beta/models/gemini-2.5-flash:generateContent');
+      final payload = jsonDecode(await utf8.decodeStream(req)) as Map;
+      expect(payload['generationConfig'], {
+        'responseMimeType': 'application/json', 'maxOutputTokens': 8192,
+      });
+      final input = jsonDecode(
+        payload['contents'][0]['parts'][0]['text'] as String) as Map;
+      expect(input.keys.toSet(), {'schema', 'source_sha256', 'sources'});
+      expect(input['source_sha256'], report.sourceBindingSha256);
+      expect(input['sources'][0]['id'], 'R001');
+      expect(input['sources'][0]['text'], '原文');
+      req.response.headers.contentType = ContentType.json;
+      req.response.write(jsonEncode(success(jsonEncode({
+        'schema': LabGeminiSourceMapping.schema,
+        'source_sha256': badBinding ? 'wrong' : report.sourceBindingSha256,
+        'segments': [{'source_ids': ['R001'], 'text': '修正稿'}],
+      }))));
+      await req.response.close();
+    });
+    final client = LabGeminiFreeAiClient(generateBaseUri: loopback(server));
+    try {
+      await expectLater(client.reviewSourceMapping(apiKey: 'session_key',
+        model: 'gemini-2.5-flash', report: report, explicitlyConsented: false),
+        throwsStateError);
+      expect(calls, 0);
+      await expectLater(client.reviewSourceMapping(apiKey: 'session_key',
+        model: 'not_allowed', report: report, explicitlyConsented: true),
+        throwsStateError);
+      expect(calls, 0);
+      final result = await client.reviewSourceMapping(apiKey: 'session_key',
+        model: 'gemini-2.5-flash', report: report, explicitlyConsented: true);
+      expect(result.rows.single.text, '修正稿');
+      expect(result.rows.single.startMs, 10000);
+      expect(result.rows.single.sourceCandidates.single.rawText, '原文');
+      expect(calls, 1);
+      badBinding = true;
+      await expectLater(client.reviewSourceMapping(apiKey: 'session_key',
+        model: 'gemini-2.5-flash', report: report, explicitlyConsented: true),
+        throwsStateError);
+      expect(calls, 2);
+    } finally {
+      client.close();
+      await server.close(force: true);
+    }
+  });
   test('Gemini Key checks Google models, not Groq, no transcript or audio',
       () async {
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
