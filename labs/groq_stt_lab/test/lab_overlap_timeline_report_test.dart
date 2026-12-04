@@ -28,18 +28,25 @@ List<LabStagedChunk> stages(int count, int overlap) => [
 Map<int,String> hashes(Map<int,String> raw) =>
     raw.map((i, text) => MapEntry(i, digest(text)));
 LabOverlapPartInput input(String sha, int offset, List<LabStagedChunk> s,
-    Map<int,String> r) => LabOverlapPartInput(sourceSha256: sha,
+    Map<int,String> r, {bool unverifiedImportedZip = true}) =>
+    LabOverlapPartInput(sourceSha256: sha,
       logicalStartMs: offset, durationMs: s.last.coreEndMs, staged: s,
       bundle: LabSegmentedSttBundle.build(staged: s, sourceSha256: sha,
         savedRawByIndex: r, savedRawShaByIndex: hashes(r),
-        unverifiedImportedZip: true));
+        unverifiedImportedZip: unverifiedImportedZip));
 
 void main() {
   testWidgets('v54 offline mapping validates and exports local times and Raw text',
       (tester) async {
     final sha = digest('source'), s = stages(1, 5000);
     final r = {0:raw(10, 11, '原文')};
-    final report = LabOverlapTimelineReport.build([input(sha, 0, s, r)]);
+    // Match the panel's saved local receipts; the provenance label is hashed.
+    final report = LabOverlapTimelineReport.build([
+      input(sha, 0, s, r, unverifiedImportedZip: false),
+    ]);
+    expect(report.text, contains('SHA_VERIFIED_LOCAL_RECEIPTS'));
+    expect(report.sourceBindingSha256, isNot(
+      LabOverlapTimelineReport.build([input(sha, 0, s, r)]).sourceBindingSha256));
     String? exported;
     var response = jsonEncode({
       'schema': LabGeminiSourceMapping.schema,
@@ -60,8 +67,9 @@ void main() {
     await tester.ensureVisible(button);
     await tester.tap(button);
     await tester.pumpAndSettle();
-    final preview = tester.widget<SelectableText>(
-      find.byKey(const Key('ai-mapping-preview'))).data!;
+    final previewFinder = find.byKey(const Key('ai-mapping-preview'));
+    expect(previewFinder, findsOneWidget);
+    final preview = tester.widget<SelectableText>(previewFinder).data!;
     expect(preview, contains('"start_ms":10000'));
     expect(preview, contains('"end_ms":11000'));
     expect(preview, contains('"original_texts":["原文"]'));
@@ -84,7 +92,13 @@ void main() {
       (tester) async {
     final sha = digest('source'), s = stages(1, 5000);
     final r = {0:raw(10, 11, '原文')};
-    final report = LabOverlapTimelineReport.build([input(sha, 0, s, r)]);
+    // Match the panel's saved local receipts; the provenance label is hashed.
+    final report = LabOverlapTimelineReport.build([
+      input(sha, 0, s, r, unverifiedImportedZip: false),
+    ]);
+    expect(report.text, contains('SHA_VERIFIED_LOCAL_RECEIPTS'));
+    expect(report.sourceBindingSha256, isNot(
+      LabOverlapTimelineReport.build([input(sha, 0, s, r)]).sourceBindingSha256));
     final pending = Completer<String?>();
     Widget page(String source) => MaterialApp(home: Scaffold(
       body: SingleChildScrollView(child: LabGroqAiReviewPanel(
