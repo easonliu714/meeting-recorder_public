@@ -33,6 +33,9 @@ class LabGroqAiReviewPanel extends StatefulWidget {
     this.restoreDraftForTest,
     this.readMappingJsonForTest,
     this.shareMappingForTest,
+    this.listModelsForTest,
+    this.testModelForTest,
+    this.reviewMappingForTest,
   });
 
   final List<LabStagedChunk> staged;
@@ -50,6 +53,11 @@ class LabGroqAiReviewPanel extends StatefulWidget {
   // OS picker/share are injectable for widget regression without platform I/O.
   final Future<String?> Function()? readMappingJsonForTest;
   final Future<void> Function(String)? shareMappingForTest;
+  // Test seams replace only transport, never UI consent or source checks.
+  final Future<List<String>> Function(String)? listModelsForTest;
+  final Future<bool> Function(String, String)? testModelForTest;
+  final Future<LabGeminiSourceMapping> Function(
+      String, String, LabOverlapTimelineReport, bool)? reviewMappingForTest;
 
   @override
   State<LabGroqAiReviewPanel> createState() => _LabGroqAiReviewPanelState();
@@ -66,6 +74,7 @@ class _LabGroqAiReviewPanelState extends State<LabGroqAiReviewPanel> {
   bool _freeConfirmed = false;
   bool _modelTested = false;
   bool _attempted = false;
+  final Set<String> _mappingAttemptedBindings = <String>{};
   String _status = '預設離線；僅按下模型測試或明確同意解析才會連線。';
   final Map<int, String> _drafts = {};
   String? _wholeDraft;
@@ -290,7 +299,8 @@ class _LabGroqAiReviewPanelState extends State<LabGroqAiReviewPanel> {
       _status = '只以 API Key 查詢模型清單；不傳會議文字。';
     });
     try {
-      final list = await _client.listModels(_key.text);
+      final list = await (widget.listModelsForTest?.call(_key.text) ??
+          _client.listModels(_key.text));
       if (mounted) setState(() {
         _models = list;
         _status = 'Gemini API Key 可取得 Free Tier 候選模型清單；'
@@ -315,8 +325,8 @@ class _LabGroqAiReviewPanelState extends State<LabGroqAiReviewPanel> {
     if (!mounted || !allowed) return;
     setState(() { _busy = true; _modelTested = false; });
     try {
-      final valid = await _client.testSelectedModel(
-          apiKey: _key.text, model: selected);
+      final valid = await (widget.testModelForTest?.call(_key.text, selected) ??
+          _client.testSelectedModel(apiKey: _key.text, model: selected));
       if (mounted) setState(() {
         _modelTested = valid;
         _status = valid
@@ -508,47 +518,122 @@ class _LabGroqAiReviewPanelState extends State<LabGroqAiReviewPanel> {
       }
       _requireMappingCurrent(report);
       final mapping = LabGeminiSourceMapping.parse(report, json);
-      // Keep the proposal, local times and original source text separately.
-      // Never store it as a verified transcript or overwrite Raw.
-      final out = StringBuffer()
-        ..writeln('LAB_GEMINI_SOURCE_MAPPING_REVIEW_V1')
-        ..writeln('status=OFFLINE_IMPORTED_DRAFT_NOT_PROVIDER_VERIFIED')
-        ..writeln('source_sha256=' + mapping.sourceBindingSha256)
-        ..writeln('時間戳由已核對來源推導；原始 Raw 保留；AI 草稿待人工複核。');
-      for (final row in mapping.rows) {
-        out.writeln(jsonEncode({
-          'source_ids': row.sourceIds,
-          'start_ms': row.startMs,
-          'end_ms': row.endMs,
-          'text': row.text,
-          'original_texts': row.sourceCandidates.map((s) => s.rawText).toList(),
-        }));
-      }
-      final preview = out.toString();
-      setState(() => _status = '離線來源映射 PASS：' +
-          mapping.rows.length.toString() + ' 筆草稿；未發出 Provider 請求。');
-      final share = await showDialog<bool>(
-        context: context,
-        builder: (dialog) => AlertDialog(
-          title: const Text('離線來源映射複核'),
-          scrollable: true,
-          content: SizedBox(width: 520, child: SelectableText(preview,
-            key: const Key('ai-mapping-preview'))),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(dialog, false),
-              child: const Text('關閉')),
-            FilledButton(onPressed: () => Navigator.pop(dialog, true),
-              child: const Text('匯出來源映射複核稿')),
-          ],
-        ),
-      );
-      if (!mounted) return;
-      // Recheck even when dismissing the modal: stale input cannot be reused.
-      _requireMappingCurrent(report);
-      if (share == true) await _shareMapping(preview);
+      await _showMappingReview(report, mapping, online: false);
     } catch (error) {
       if (mounted) setState(() => _status =
           '離線來源映射 HOLD：' + _code(error) + '；原始 Raw 保留。');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _showMappingReview(LabOverlapTimelineReport report,
+      LabGeminiSourceMapping mapping, {required bool online}) async {
+    _requireMappingCurrent(report);
+    if (mapping.sourceBindingSha256 != report.sourceBindingSha256) {
+      throw StateError('LAB_GEMINI_MAPPING_SOURCE_HOLD');
+    }
+    // Keep the proposal, local times and original source text separately.
+    // Never store it as a verified transcript or overwrite Raw.
+    final out = StringBuffer()
+      ..writeln('LAB_GEMINI_SOURCE_MAPPING_REVIEW_V1')
+      ..writeln(online
+          ? 'status=GEMINI_RESPONSE_DRAFT_NOT_HUMAN_VERIFIED'
+          : 'status=OFFLINE_IMPORTED_DRAFT_NOT_PROVIDER_VERIFIED')
+      ..writeln('source_sha256=' + mapping.sourceBindingSha256)
+      ..writeln('時間戳由已核對來源推導；原始 Raw 保留；AI 草稿待人工複核。');
+    for (final row in mapping.rows) {
+      out.writeln(jsonEncode({
+        'source_ids': row.sourceIds,
+        'start_ms': row.startMs,
+        'end_ms': row.endMs,
+        'text': row.text,
+        'original_texts': row.sourceCandidates.map((s) => s.rawText).toList(),
+      }));
+    }
+    final preview = out.toString();
+    setState(() => _status = (online ? 'Gemini 來源映射 PASS：' : '離線來源映射 PASS：') +
+        mapping.rows.length.toString() + (online
+            ? ' 筆草稿；待人工複核。' : ' 筆草稿；未發出 Provider 請求。'));
+    final share = await showDialog<bool>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        title: Text(online ? 'Gemini 來源映射複核' : '離線來源映射複核'),
+        scrollable: true,
+        content: SizedBox(width: 520, child: SelectableText(preview,
+          key: const Key('ai-mapping-preview'))),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialog, false),
+            child: const Text('關閉')),
+          FilledButton(onPressed: () => Navigator.pop(dialog, true),
+            child: const Text('匯出來源映射複核稿')),
+        ],
+      ),
+    );
+    if (!mounted) return;
+    // Recheck even when dismissing the modal: stale input cannot be reused.
+    _requireMappingCurrent(report);
+    if (share == true) await _shareMapping(preview);
+  }
+
+  void _requireMappingConsentContext(LabOverlapTimelineReport report,
+      String model, String key) {
+    _requireMappingCurrent(report);
+    if (!_freeConfirmed || !_modelTested || _model != model ||
+        _key.text != key) {
+      throw StateError('LAB_AI_MAPPING_CONSENT_CONTEXT_HOLD');
+    }
+  }
+
+  Future<void> _reviewMappingOnline() async {
+    final selected = _model;
+    final key = _key.text;
+    if (_busy || !_freeConfirmed || !_modelTested || _attempted ||
+        selected == null || key.trim().isEmpty) return;
+    // Lock the UI before showing consent and snapshot the exact source.
+    setState(() => _busy = true);
+    try {
+      final report = _mappingReport();
+      final binding = report.sourceBindingSha256;
+      final input = LabGeminiSourceMapping.requestJson(report);
+      if (input.length > LabGeminiFreeAiClient.maxWholeRequestChars ||
+          !LabGeminiFreeAiClient.freeTextModels.contains(selected)) {
+        throw StateError('LAB_AI_MODEL_OR_INPUT_HOLD');
+      }
+      if (_mappingAttemptedBindings.contains(binding)) {
+        throw StateError('LAB_AI_MAPPING_ALREADY_ATTEMPTED_HOLD');
+      }
+      final allowed = await _confirm('明確同意 Gemini 來源映射解析',
+          '將來源 ID、文字、Part ID、不確定重疊標記及來源綁定 SHA '
+          '一次傳送給 Google Gemini（模型：' + selected + '）。'
+          '不傳錄音、ZIP、Raw JSON、與會者名單、字典或既有草稿。'
+          'Free Tier 可能使用輸入改善產品；請確認會議隱私、未啟用付費計費及額度。'
+          '只發出一次請求，不自動重送或換模型。'
+          '結果是待人工複核的草稿，時間由本機來源推導。');
+      if (!mounted) return;
+      if (!allowed) {
+        setState(() => _status = '已取消 Gemini 來源映射；未發出請求。');
+        return;
+      }
+      _requireMappingConsentContext(report, selected, key);
+      if (_attempted || !_mappingAttemptedBindings.add(binding)) {
+        throw StateError('LAB_AI_MAPPING_ALREADY_ATTEMPTED_HOLD');
+      }
+      setState(() {
+        _attempted = true;
+        _status = 'Gemini 來源映射單次請求中；無自動重試。';
+      });
+      final mapping = await (widget.reviewMappingForTest?.call(
+          key, selected, report, allowed) ?? _client.reviewSourceMapping(
+          apiKey: key, model: selected, report: report,
+          explicitlyConsented: allowed));
+      if (!mounted) return;
+      _requireMappingConsentContext(report, selected, key);
+      await _showMappingReview(report, mapping, online: true);
+    } catch (error) {
+      if (mounted) setState(() => _status =
+          'Gemini 來源映射 HOLD：' + _code(error) +
+          '；原始 Raw 保留，不自動重送。');
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -864,6 +949,12 @@ class _LabGroqAiReviewPanelState extends State<LabGroqAiReviewPanel> {
           onPressed: _busy || count == 0 ? null : _importMappingOffline,
           icon: const Icon(Icons.folder_open),
           label: const Text('離線匯入來源映射 JSON（不連線）'),
+        ),
+        FilledButton(
+          key: const Key('ai-run-mapping-online'),
+          onPressed: _busy || !_freeConfirmed || !_modelTested ||
+                  _attempted || !allSaved ? null : _reviewMappingOnline,
+          child: const Text('Gemini 來源映射解析（單次文字請求）'),
         ),
         FilledButton(
           key: const Key('ai-run-whole'),

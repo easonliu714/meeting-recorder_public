@@ -36,6 +36,77 @@ LabOverlapPartInput input(String sha, int offset, List<LabStagedChunk> s,
         unverifiedImportedZip: unverifiedImportedZip));
 
 void main() {
+  testWidgets('v54 online mapping requires consent and rejects stale response',
+      (tester) async {
+    final sha = digest('source'), s = stages(1, 5000);
+    final r = {0:raw(10, 11, '原文')};
+    final pending = Completer<LabGeminiSourceMapping>();
+    LabOverlapTimelineReport? sent;
+    var calls = 0;
+    Widget page(String source) => MaterialApp(home: Scaffold(
+      body: SingleChildScrollView(child: LabGroqAiReviewPanel(
+        staged: s, sourceSha256: source, savedRawByIndex: r,
+        savedRawShaByIndex: hashes(r), restoreDraftForTest: (_, __) async => null,
+        listModelsForTest: (_) async => ['gemini-2.5-flash'],
+        testModelForTest: (_, __) async => true,
+        reviewMappingForTest: (key, model, report, consent) {
+          expect(key, 'test_session_key');
+          expect(model, 'gemini-2.5-flash');
+          expect(consent, isTrue);
+          calls++;
+          sent = report;
+          return pending.future;
+        },
+      )),
+    ));
+    Future<void> tapKey(String key) async {
+      final f = find.byKey(Key(key));
+      await tester.ensureVisible(f);
+      await tester.tap(f);
+      await tester.pumpAndSettle();
+    }
+    await tester.pumpWidget(page(sha));
+    await tapKey('ai-review-panel');
+    final online = find.byKey(const Key('ai-run-mapping-online'));
+    expect(tester.widget<FilledButton>(online).onPressed, isNull);
+    final key = find.byKey(const Key('ai-api-key'));
+    await tester.ensureVisible(key);
+    await tester.enterText(key, 'test_session_key');
+    await tester.pumpAndSettle();
+    await tapKey('ai-list-models');
+    await tapKey('ai-select-model');
+    await tester.tap(find.text('gemini-2.5-flash').last);
+    await tester.pumpAndSettle();
+    await tapKey('ai-free-confirmed');
+    await tapKey('ai-model-test');
+    await tester.tap(find.text('明確同意'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<FilledButton>(online).onPressed, isNotNull);
+    await tapKey('ai-run-mapping-online');
+    expect(find.text('明確同意 Gemini 來源映射解析'), findsOneWidget);
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(calls, 0);
+    expect(tester.widget<FilledButton>(online).onPressed, isNotNull);
+    await tapKey('ai-run-mapping-online');
+    await tester.tap(find.text('明確同意'));
+    await tester.pumpAndSettle();
+    expect(calls, 1);
+    expect(tester.widget<FilledButton>(online).onPressed, isNull);
+    await tester.pumpWidget(page(digest('other')));
+    final report = sent!;
+    pending.complete(LabGeminiSourceMapping.parse(report, jsonEncode({
+      'schema': LabGeminiSourceMapping.schema,
+      'source_sha256': report.sourceBindingSha256,
+      'segments': [{'source_ids':['R001'], 'text':'修正稿'}],
+    })));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('ai-mapping-preview')), findsNothing);
+    expect(find.textContaining('LAB_GEMINI_MAPPING_SOURCE_HOLD'), findsOneWidget);
+    expect(calls, 1);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('v54 offline mapping validates and exports local times and Raw text',
       (tester) async {
     final sha = digest('source'), s = stages(1, 5000);
