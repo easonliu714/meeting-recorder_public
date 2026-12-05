@@ -181,7 +181,7 @@ void main() {
   });
 
   test('exported filename is derived from actual APK identity', () {
-    expect(LabBuildInfo.exportNameStem, 'groq_lab_v0_4_49_build54');
+    expect(LabBuildInfo.exportNameStem, 'groq_lab_v0_4_50_build55');
   });
 
   test('exported diagnostic is versioned, bounded and never includes paths', () {
