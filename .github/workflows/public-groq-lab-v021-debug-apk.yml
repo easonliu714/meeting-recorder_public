@@ -1,4 +1,4 @@
-name: Public Groq STT Lab v54 source-bound Gemini review APK
+name: Public Groq STT Lab v55 durable source-bound draft APK
 on:
   push:
     branches:
@@ -18,9 +18,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 55
     env:
-      # Authorized isolated v54 delivery; preserve all accepted earlier sandboxes.
+      # Authorized isolated v55 delivery; preserve all accepted earlier sandboxes.
       LAB_BUILD_MODE: delivery
-      EXPECTED_APP_ID: com.example.meeting_recorder.public_lab_v54.groq_stt_lab
+      EXPECTED_APP_ID: com.example.meeting_recorder.public_lab_v55.groq_stt_lab
       PUBLIC_BASE_HEAD: c0c993c00c72e79b9b72697b4b2205b66168f026
       V21_HEAD: 710e0df35d02dd6c0883db68bb34db66174c427c
       MAIN_PRIVATE_SIGNER: 211EBB33C98359E8F49F0423231826DF22B04643BE418754C939ECB2FFC1435D
@@ -82,7 +82,7 @@ jobs:
           assert (root/'tool/test_pcm_diagnostics_contract.py').is_file()
           assert 'PUBLIC_LAB_TEST_TOKEN_1234567890' in (
               root/'test/lab_groq_free_stt_transport_test.dart').read_text()
-          assert 'public_lab_v54' in (
+          assert 'public_lab_v55' in (
               root/'tool/verify_android_identity.py').read_text()
           print('PUBLIC_LAB_ALLOWLIST_AND_SENSITIVE_SCAN_PASS', len(all_lab_files))
           PY
@@ -150,7 +150,7 @@ jobs:
         working-directory: labs/groq_stt_lab
         run: |
           set -euo pipefail
-          flutter build apk --debug --no-pub --build-name=0.4.49 --build-number=54 --dart-define=LAB_BUILD_SHA="$GITHUB_SHA"
+          flutter build apk --debug --no-pub --build-name=0.4.50 --build-number=55 --dart-define=LAB_BUILD_SHA="$GITHUB_SHA"
           test -s build/app/outputs/flutter-apk/app-debug.apk
 
       - name: APK identity, DEX, privacy signer and SHA256 provenance
@@ -162,45 +162,45 @@ jobs:
           aapt="$(find "$ANDROID_HOME/build-tools" -type f -name aapt | sort -V | tail -1)"
           signer="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -1)"
           test -x "$aapt" && test -x "$signer"
-          "$signer" verify --verbose --print-certs "$apk" > /tmp/public-v054-signer.txt
-          grep -Eq '^Verified using v[23] scheme.*true|^Verifies$' /tmp/public-v054-signer.txt
-          "$aapt" dump badging "$apk" > /tmp/public-v054-badging.txt
-          grep -Fq "name='$EXPECTED_APP_ID'" /tmp/public-v054-badging.txt
-          grep -Fq "versionName='0.4.49'" /tmp/public-v054-badging.txt
-          grep -Fq "versionCode='54'" /tmp/public-v054-badging.txt
-          grep -Fq "launchable-activity: name='$EXPECTED_APP_ID.MainActivity'" /tmp/public-v054-badging.txt
-          "$aapt" dump permissions "$apk" > /tmp/public-v054-permissions.txt
-          grep -Fq 'android.permission.INTERNET' /tmp/public-v054-permissions.txt
-          grep -Fq 'android.permission.RECORD_AUDIO' /tmp/public-v054-permissions.txt
-          grep -Fq 'android.permission.FOREGROUND_SERVICE_MICROPHONE' /tmp/public-v054-permissions.txt
-          grep -Fq 'android.permission.POST_NOTIFICATIONS' /tmp/public-v054-permissions.txt
-          : > /tmp/public-v054-dex.txt
+          "$signer" verify --verbose --print-certs "$apk" > /tmp/public-v055-signer.txt
+          grep -Eq '^Verified using v[23] scheme.*true|^Verifies$' /tmp/public-v055-signer.txt
+          "$aapt" dump badging "$apk" > /tmp/public-v055-badging.txt
+          grep -Fq "name='$EXPECTED_APP_ID'" /tmp/public-v055-badging.txt
+          grep -Fq "versionName='0.4.50'" /tmp/public-v055-badging.txt
+          grep -Fq "versionCode='55'" /tmp/public-v055-badging.txt
+          grep -Fq "launchable-activity: name='$EXPECTED_APP_ID.MainActivity'" /tmp/public-v055-badging.txt
+          "$aapt" dump permissions "$apk" > /tmp/public-v055-permissions.txt
+          grep -Fq 'android.permission.INTERNET' /tmp/public-v055-permissions.txt
+          grep -Fq 'android.permission.RECORD_AUDIO' /tmp/public-v055-permissions.txt
+          grep -Fq 'android.permission.FOREGROUND_SERVICE_MICROPHONE' /tmp/public-v055-permissions.txt
+          grep -Fq 'android.permission.POST_NOTIFICATIONS' /tmp/public-v055-permissions.txt
+          : > /tmp/public-v055-dex.txt
           while IFS= read -r dex; do
-            unzip -p "$apk" "$dex" | strings >> /tmp/public-v054-dex.txt
+            unzip -p "$apk" "$dex" | strings >> /tmp/public-v055-dex.txt
           done < <(unzip -Z1 "$apk" | grep -E '^classes([0-9]+)?[.]dex$')
-          grep -Fq 'Lcom/example/meeting_recorder/public_lab_v54/groq_stt_lab/MainActivity;' /tmp/public-v054-dex.txt
-          grep -Fq 'Lcom/example/meeting_recorder/public_lab_v54/groq_stt_lab/GroqLabAudioDecoder;' /tmp/public-v054-dex.txt
-          grep -Fq 'Lcom/example/meeting_recorder/public_lab_v54/groq_stt_lab/LabMicPartRecorder;' /tmp/public-v054-dex.txt
-          grep -Fq 'Lcom/example/meeting_recorder/public_lab_v54/groq_stt_lab/LabMultiPartCapture;' /tmp/public-v054-dex.txt
-          grep -Fq 'Lcom/example/meeting_recorder/public_lab_v54/groq_stt_lab/LabMultiPartSink;' /tmp/public-v054-dex.txt
-          grep -Fq 'Lcom/example/meeting_recorder/public_lab_v54/groq_stt_lab/LabBackgroundRecorderService;' /tmp/public-v054-dex.txt
-          grep -Fq 'Lcom/example/meeting_recorder/public_lab_v54/groq_stt_lab/LabTwoHourReminder;' /tmp/public-v054-dex.txt
-          grep -Fq 'Lcom/example/meeting_recorder/public_lab_v54/groq_stt_lab/LabDPtsEvidence;' /tmp/public-v054-dex.txt
-          grep -Fq 'Lcom/example/meeting_recorder/public_lab_v54/groq_stt_lab/LabDLongCapture;' /tmp/public-v054-dex.txt
-          grep -Fq 'Lcom/example/meeting_recorder/public_lab_v54/groq_stt_lab/LabDLongClock;' /tmp/public-v054-dex.txt
-          grep -Fq 'Lcom/example/meeting_recorder/public_lab_v54/groq_stt_lab/LabDLongPts;' /tmp/public-v054-dex.txt
-          cert="$(grep -im1 'certificate SHA-256 digest' /tmp/public-v054-signer.txt | sed -E 's/^.*digest:[[:space:]]*//' | tr -d '[:space:]:' | tr '[:lower:]' '[:upper:]')"
+          grep -Fq 'Lcom/example/meeting_recorder/public_lab_v55/groq_stt_lab/MainActivity;' /tmp/public-v055-dex.txt
+          grep -Fq 'Lcom/example/meeting_recorder/public_lab_v55/groq_stt_lab/GroqLabAudioDecoder;' /tmp/public-v055-dex.txt
+          grep -Fq 'Lcom/example/meeting_recorder/public_lab_v55/groq_stt_lab/LabMicPartRecorder;' /tmp/public-v055-dex.txt
+          grep -Fq 'Lcom/example/meeting_recorder/public_lab_v55/groq_stt_lab/LabMultiPartCapture;' /tmp/public-v055-dex.txt
+          grep -Fq 'Lcom/example/meeting_recorder/public_lab_v55/groq_stt_lab/LabMultiPartSink;' /tmp/public-v055-dex.txt
+          grep -Fq 'Lcom/example/meeting_recorder/public_lab_v55/groq_stt_lab/LabBackgroundRecorderService;' /tmp/public-v055-dex.txt
+          grep -Fq 'Lcom/example/meeting_recorder/public_lab_v55/groq_stt_lab/LabTwoHourReminder;' /tmp/public-v055-dex.txt
+          grep -Fq 'Lcom/example/meeting_recorder/public_lab_v55/groq_stt_lab/LabDPtsEvidence;' /tmp/public-v055-dex.txt
+          grep -Fq 'Lcom/example/meeting_recorder/public_lab_v55/groq_stt_lab/LabDLongCapture;' /tmp/public-v055-dex.txt
+          grep -Fq 'Lcom/example/meeting_recorder/public_lab_v55/groq_stt_lab/LabDLongClock;' /tmp/public-v055-dex.txt
+          grep -Fq 'Lcom/example/meeting_recorder/public_lab_v55/groq_stt_lab/LabDLongPts;' /tmp/public-v055-dex.txt
+          cert="$(grep -im1 'certificate SHA-256 digest' /tmp/public-v055-signer.txt | sed -E 's/^.*digest:[[:space:]]*//' | tr -d '[:space:]:' | tr '[:lower:]' '[:upper:]')"
           [[ "$cert" =~ ^[0-9A-F]{64}$ ]]
           test "$cert" != "$MAIN_PRIVATE_SIGNER"
           test "$cert" != "$LAB_V20_PRIVATE_SIGNER"
           unzip -tq "$apk"
           digest="$(sha256sum "$apk" | cut -d' ' -f1)"
           mkdir -p out
-          cp "$apk" out/groq-stt-lab-v0.4.49+54-public-debug.apk
+          cp "$apk" out/groq-stt-lab-v0.4.50+55-public-debug.apk
           {
             echo "REPO=easonliu714/meeting-recorder_public"
             echo "PUBLIC_BUILD_SHA=$GITHUB_SHA"
-            echo "VERSION=0.4.49+54"
+            echo "VERSION=0.4.50+55"
             echo "APPLICATION_ID=$EXPECTED_APP_ID"
             echo "APK_SHA256=$digest"
             echo "SIGNER_SHA256=$cert"
@@ -214,15 +214,15 @@ jobs:
             echo "GROQ_PROVIDER_E2E=NOT_VERIFIED"
             echo "REAL_AUDIO_WINDOW_GATE=FAIL_CLOSED_NO_SILENCE_PADDING"
             echo "API_KEYS_IN_CI=NONE"
-          } > out/public-v054-provenance.txt
-          cat out/public-v054-provenance.txt
+          } > out/public-v055-provenance.txt
+          cat out/public-v055-provenance.txt
 
       - name: Upload only checked Debug APK and sanitized provenance (5 days)
         if: env.LAB_BUILD_MODE == 'delivery'
         id: immutable_lab_apk
         uses: actions/upload-artifact@v4
         with:
-          name: public-groq-lab-v054-debug
+          name: public-groq-lab-v055-debug
           path: labs/groq_stt_lab/out/
           retention-days: 5
           if-no-files-found: error
@@ -252,7 +252,7 @@ jobs:
         working-directory: labs/groq_stt_lab
         run: |
           set -euo pipefail
-          cmp out/groq-stt-lab-v0.4.49+54-public-debug.apk readback/public-groq-lab-v054-debug/groq-stt-lab-v0.4.49+54-public-debug.apk
-          cmp out/public-v054-provenance.txt readback/public-groq-lab-v054-debug/public-v054-provenance.txt
-          unzip -tq readback/public-groq-lab-v054-debug/groq-stt-lab-v0.4.49+54-public-debug.apk
+          cmp out/groq-stt-lab-v0.4.50+55-public-debug.apk readback/public-groq-lab-v055-debug/groq-stt-lab-v0.4.50+55-public-debug.apk
+          cmp out/public-v055-provenance.txt readback/public-groq-lab-v055-debug/public-v055-provenance.txt
+          unzip -tq readback/public-groq-lab-v055-debug/groq-stt-lab-v0.4.50+55-public-debug.apk
           echo "PUBLIC_ARTIFACT_READBACK_APK_CRC_AND_BYTE_IDENTITY_PASS"

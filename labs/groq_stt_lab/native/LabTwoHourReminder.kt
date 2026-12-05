@@ -1,4 +1,4 @@
-package com.example.meeting_recorder.public_lab_v54.groq_stt_lab
+package com.example.meeting_recorder.public_lab_v55.groq_stt_lab
 
 /**
  * Gate C reminder core: one immutable elapsed-realtime anchor per meeting.

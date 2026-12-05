@@ -9,16 +9,16 @@ WORKFLOW = (REPO / ".github/workflows/public-groq-lab-v021-debug-apk.yml")
 
 def identity_is_consistent(workflow: str, pubspec: str, debug: str) -> bool:
     return all((
-        'version: 0.4.49+54' in pubspec,
-        "versionName = '0.4.49'" in debug,
-        'versionCode = 54' in debug,
-        'public_lab_v54.groq_stt_lab' in debug,
-        'echo "VERSION=0.4.49+54"' in workflow,
-        '--build-name=0.4.49 --build-number=54' in workflow,
-        "versionName='0.4.49'" in workflow,
-        "versionCode='54'" in workflow,
-        'public_lab_v54.groq_stt_lab' in workflow,
-        'groq-stt-lab-v0.4.49+54-public-debug.apk' in workflow,
+        'version: 0.4.50+55' in pubspec,
+        "versionName = '0.4.50'" in debug,
+        'versionCode = 55' in debug,
+        'public_lab_v55.groq_stt_lab' in debug,
+        'echo "VERSION=0.4.50+55"' in workflow,
+        '--build-name=0.4.50 --build-number=55' in workflow,
+        "versionName='0.4.50'" in workflow,
+        "versionCode='55'" in workflow,
+        'public_lab_v55.groq_stt_lab' in workflow,
+        'groq-stt-lab-v0.4.50+55-public-debug.apk' in workflow,
     ))
 
 class BuildIdentityParityTests(unittest.TestCase):
@@ -36,7 +36,7 @@ class BuildIdentityParityTests(unittest.TestCase):
         self.assertIn('--org=' + organization, bootstrap)
         self.assertIn('android/app/src/main/kotlin/' + package_path, bootstrap)
         self.assertNotIn('public_lab_v25', bootstrap)
-        self.assertIn('v0.4.49+54', bootstrap)
+        self.assertIn('v0.4.50+55', bootstrap)
 
     def test_previous_sandbox_or_artifact_fails_closed(self):
         workflow = WORKFLOW.read_text(encoding='utf8')
@@ -44,12 +44,12 @@ class BuildIdentityParityTests(unittest.TestCase):
         debug = (LAB / 'lib/lab_debug_log.dart').read_text(encoding='utf8')
         # Reject reuse of the previously accepted sandbox and artifact name.
         self.assertFalse(identity_is_consistent(
-            workflow.replace('public_lab_v54.groq_stt_lab',
-                             'public_lab_v53.groq_stt_lab'),
+            workflow.replace('public_lab_v55.groq_stt_lab',
+                             'public_lab_v54.groq_stt_lab'),
             pubspec, debug))
         self.assertFalse(identity_is_consistent(
-            workflow.replace('groq-stt-lab-v0.4.49+54-public-debug.apk',
-                             'groq-stt-lab-v0.4.48+53-public-debug.apk'),
+            workflow.replace('groq-stt-lab-v0.4.50+55-public-debug.apk',
+                             'groq-stt-lab-v0.4.49+54-public-debug.apk'),
             pubspec, debug))
 
     def test_stale_provenance_fails_closed(self):
@@ -57,12 +57,12 @@ class BuildIdentityParityTests(unittest.TestCase):
         pubspec = (LAB / 'pubspec.yaml').read_text(encoding='utf8')
         debug = (LAB / 'lib/lab_debug_log.dart').read_text(encoding='utf8')
         self.assertFalse(identity_is_consistent(
-            workflow.replace('echo "VERSION=0.4.49+54"',
+            workflow.replace('echo "VERSION=0.4.50+55"',
                              'echo "VERSION=0.4.17+22"'),
             pubspec, debug))
         self.assertFalse(identity_is_consistent(
             workflow, pubspec,
-            debug.replace("versionCode = 54", "versionCode = 21")))
+            debug.replace("versionCode = 55", "versionCode = 21")))
 
 if __name__ == '__main__':
     unittest.main()

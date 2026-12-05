@@ -9,6 +9,7 @@ import 'package:groq_stt_lab/lab_audio_pipeline.dart';
 import 'package:groq_stt_lab/lab_groq_ai_review_panel.dart';
 import 'package:groq_stt_lab/lab_overlap_timeline_report.dart';
 import 'package:groq_stt_lab/lab_gemini_source_mapping.dart';
+import 'package:groq_stt_lab/lab_mapping_draft_store.dart';
 import 'package:groq_stt_lab/lab_segmented_stt_bundle.dart';
 import 'package:groq_stt_lab/lab_segmented_stt_zip_import.dart';
 
@@ -36,6 +37,113 @@ LabOverlapPartInput input(String sha, int offset, List<LabStagedChunk> s,
         unverifiedImportedZip: unverifiedImportedZip));
 
 void main() {
+  test('v55 immutable mapping snapshots restore by exact report after reopen',
+      () async {
+    final dir = await Directory.systemTemp.createTemp('mapping_store_');
+    addTearDown(() => dir.delete(recursive: true));
+    final s = stages(1, 5000);
+    final r = {0: raw(10, 11, '原文')};
+    final report = LabOverlapTimelineReport.build([input(digest('source'), 0, s, r)]);
+    final other = LabOverlapTimelineReport.build([input(digest('other'), 0, s, r)]);
+    LabGeminiSourceMapping proposal(String text) =>
+      LabGeminiSourceMapping.parse(report, jsonEncode({
+        'schema': LabGeminiSourceMapping.schema,
+        'source_sha256': report.sourceBindingSha256,
+        'segments': [{'source_ids': ['R001'], 'text': text}],
+      }));
+    final first = LabMappingDraftStore(dir);
+    expect(await first.latest(report), isNull);
+    await first.save(report, proposal('第一稿'), online: false);
+    await first.save(report, proposal('第二稿'), online: true);
+    final reopened = LabMappingDraftStore(dir);
+    final saved = (await reopened.latest(report))!;
+    expect(saved.online, isTrue);
+    expect(saved.mapping.rows.single.text, '第二稿');
+    expect(saved.mapping.rows.single.startMs, 10000);
+    expect(saved.mapping.rows.single.endMs, 11000);
+    expect(saved.mapping.rows.single.sourceCandidates.single.rawText, '原文');
+    expect(await reopened.latest(other), isNull);
+    await expectLater(reopened.save(other, proposal('錯誤來源'), online: false),
+      throwsStateError);
+    final slots = dir.listSync().whereType<Directory>().toList()
+      ..sort((a, b) => b.path.compareTo(a.path));
+    expect(slots.length, 2);
+    final older = File(slots.last.path + Platform.pathSeparator + 'draft.json');
+    final before = await older.readAsBytes();
+    final newest = File(slots.first.path + Platform.pathSeparator + 'draft.json');
+    await newest.writeAsString('{"tampered":true}', flush: true);
+    await expectLater(reopened.latest(report), throwsStateError);
+    expect(await older.readAsBytes(), before);
+    expect(await newest.exists(), isTrue);
+  });
+
+  testWidgets('v55 explicit save and offline restore reuses verified source',
+      (tester) async {
+    final source = digest('source');
+    final s = stages(1, 5000);
+    final r = {0: raw(10, 11, '原文')};
+    final report = LabOverlapTimelineReport.build([
+      input(source, 0, s, r, unverifiedImportedZip: false),
+    ]);
+    LabRecoveredMappingDraft? saved;
+    String? exported;
+    var saves = 0;
+    final json = jsonEncode({
+      'schema': LabGeminiSourceMapping.schema,
+      'source_sha256': report.sourceBindingSha256,
+      'segments': [{'source_ids': ['R001'], 'text': '修正稿'}],
+    });
+    Widget page() => MaterialApp(home: Scaffold(body: SingleChildScrollView(
+      child: LabGroqAiReviewPanel(staged: s, sourceSha256: source,
+        savedRawByIndex: r, savedRawShaByIndex: hashes(r),
+        restoreDraftForTest: (_, __) async => null,
+        readMappingJsonForTest: () async => json,
+        saveMappingForTest: (current, mapping, online) async {
+          expect(current.sourceBindingSha256, report.sourceBindingSha256);
+          saves++;
+          saved = LabRecoveredMappingDraft(mapping, online);
+        },
+        restoreMappingForTest: (current) async {
+          expect(current.sourceBindingSha256, report.sourceBindingSha256);
+          return saved;
+        },
+        shareMappingForTest: (text) async { exported = text; },
+      ),
+    )));
+    Future<void> tapKey(String key) async {
+      final finder = find.byKey(Key(key));
+      await tester.ensureVisible(finder);
+      await tester.tap(finder);
+      await tester.pumpAndSettle();
+    }
+    await tester.pumpWidget(page());
+    await tapKey('ai-review-panel');
+    await tapKey('ai-import-mapping-offline');
+    expect(saves, 0);
+    await tester.tap(find.text('本機保存逐字稿草稿'));
+    await tester.pumpAndSettle();
+    expect(saves, 1);
+    expect(exported, isNull);
+    expect(find.textContaining('本機來源映射草稿已保存'), findsOneWidget);
+    // Recreate the panel rather than accidentally retain its previous State.
+    await tester.pumpWidget(const SizedBox());
+    await tester.pumpWidget(page());
+    await tapKey('ai-review-panel');
+    await tapKey('ai-restore-mapping-offline');
+    final preview = tester.widget<SelectableText>(
+      find.byKey(const Key('ai-mapping-preview'))).data!;
+    expect(preview, contains('"start_ms":10000'));
+    expect(preview, contains('"end_ms":11000'));
+    expect(preview, contains('"original_texts":["原文"]'));
+    expect(preview, contains('修正稿'));
+    expect(find.text('本機保存逐字稿草稿'), findsNothing);
+    await tester.tap(find.text('匯出來源映射複核稿'));
+    await tester.pumpAndSettle();
+    expect(exported, preview);
+    expect(saves, 1);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('v54 online mapping requires consent and rejects stale response',
       (tester) async {
     final sha = digest('source'), s = stages(1, 5000);
