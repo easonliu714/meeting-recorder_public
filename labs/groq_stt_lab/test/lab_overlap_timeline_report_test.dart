@@ -107,6 +107,98 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  // Exercise actual consent UI with injected transport only. The existing
+  // stale-response test remains unchanged; cover successful export and
+  // the independent pre-send source-change boundary here.
+  for (final changeBeforeSend in [false, true]) {
+    testWidgets('v54 online mapping ' + (changeBeforeSend
+        ? 'source changed during consent makes zero requests'
+        : 'valid response previews and exports only on explicit action'),
+        (tester) async {
+      final sha = digest('source'), s = stages(1, 5000);
+      final r = {0:raw(10, 11, '原文')};
+      var calls = 0;
+      String? exported;
+      Widget page(String source) => MaterialApp(home: Scaffold(
+        body: SingleChildScrollView(child: LabGroqAiReviewPanel(
+          staged: s, sourceSha256: source, savedRawByIndex: r,
+          savedRawShaByIndex: hashes(r),
+          restoreDraftForTest: (_, __) async => null,
+          listModelsForTest: (_) async => ['gemini-2.5-flash'],
+          testModelForTest: (_, __) async => true,
+          shareMappingForTest: (text) async { exported = text; },
+          reviewMappingForTest: (key, model, report, consent) async {
+            expect(key, 'test_session_key');
+            expect(model, 'gemini-2.5-flash');
+            expect(consent, isTrue);
+            calls++;
+            return LabGeminiSourceMapping.parse(report, jsonEncode({
+              'schema': LabGeminiSourceMapping.schema,
+              'source_sha256': report.sourceBindingSha256,
+              'segments': [{'source_ids':['R001'], 'text':'修正稿'}],
+            }));
+          },
+        )),
+      ));
+      Future<void> tapKey(String key) async {
+        final f = find.byKey(Key(key));
+        await tester.ensureVisible(f);
+        await tester.tap(f);
+        await tester.pumpAndSettle();
+      }
+      await tester.pumpWidget(page(sha));
+      await tapKey('ai-review-panel');
+      final key = find.byKey(const Key('ai-api-key'));
+      await tester.ensureVisible(key);
+      await tester.enterText(key, 'test_session_key');
+      await tester.pumpAndSettle();
+      await tapKey('ai-list-models');
+      await tapKey('ai-select-model');
+      await tester.tap(find.text('gemini-2.5-flash').last);
+      await tester.pumpAndSettle();
+      await tapKey('ai-free-confirmed');
+      await tapKey('ai-model-test');
+      await tester.tap(find.text('明確同意'));
+      await tester.pumpAndSettle();
+      await tapKey('ai-run-mapping-online');
+      expect(find.text('明確同意 Gemini 來源映射解析'), findsOneWidget);
+      expect(calls, 0);
+      if (changeBeforeSend) {
+        await tester.pumpWidget(page(digest('other')));
+        await tester.pumpAndSettle();
+      }
+      await tester.tap(find.text('明確同意'));
+      await tester.pumpAndSettle();
+      final previewFinder = find.byKey(const Key('ai-mapping-preview'));
+      if (changeBeforeSend) {
+        expect(calls, 0);
+        expect(previewFinder, findsNothing);
+        expect(find.textContaining('LAB_GEMINI_MAPPING_SOURCE_HOLD'),
+            findsOneWidget);
+        expect(exported, isNull);
+      } else {
+        expect(calls, 1);
+        expect(find.text('Gemini 來源映射複核'), findsOneWidget);
+        expect(previewFinder, findsOneWidget);
+        final preview = tester.widget<SelectableText>(previewFinder).data!;
+        expect(preview, contains('status=GEMINI_RESPONSE_DRAFT_NOT_HUMAN_VERIFIED'));
+        expect(preview, contains('"source_ids":["R001"]'));
+        expect(preview, contains('"start_ms":10000'));
+        expect(preview, contains('"end_ms":11000'));
+        expect(preview, contains('"original_texts":["原文"]'));
+        expect(preview, contains('修正稿'));
+        expect(exported, isNull);
+        await tester.tap(find.text('匯出來源映射複核稿'));
+        await tester.pumpAndSettle();
+        expect(exported, preview);
+        expect(tester.widget<FilledButton>(
+            find.byKey(const Key('ai-run-mapping-online'))).onPressed, isNull);
+        expect(calls, 1);
+      }
+      expect(tester.takeException(), isNull);
+    });
+  }
+
   testWidgets('v54 offline mapping validates and exports local times and Raw text',
       (tester) async {
     final sha = digest('source'), s = stages(1, 5000);
