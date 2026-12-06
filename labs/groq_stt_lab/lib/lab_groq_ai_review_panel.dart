@@ -674,12 +674,18 @@ class _LabGroqAiReviewPanelState extends State<LabGroqAiReviewPanel> {
                 throw StateError('LAB_TRANSCRIPT_SEEK_SOURCE_HOLD');
               }
               _requireMappingCurrent(report);
-              return _transcriptChannel.invokeMapMethod<String, Object?>(
+              final receipt = await _transcriptChannel.invokeMapMethod<String, Object?>(
                 'labTranscriptPreview', {
                   'sourcePath': source.path, 'sha256': target.sourceSha256,
                   'startMs': target.partLocalStartMs, 'endMs': target.partLocalEndMs,
                   'durationMs': target.partDurationMs,
                 });
+              if (!mounted || widget.sourceFile?.path != source.path ||
+                  target.sourceSha256 != widget.sourceSha256) {
+                throw StateError('LAB_TRANSCRIPT_SEEK_SOURCE_HOLD');
+              }
+              _requireMappingCurrent(report);
+              return receipt;
             },
             stop: () => _transcriptChannel.invokeMethod<void>('labTranscriptPreviewStop'),
           ));
@@ -1166,9 +1172,15 @@ class _LabTranscriptPlaybackDialogState extends State<_LabTranscriptPlaybackDial
       final receipt = await widget.play(target);
       if (!mounted) return;
       final reached = receipt?['seekMs'];
+      final position = receipt?['positionMs'];
+      final stopped = receipt?['stopped'];
+      final cap = target.partLocalStartMs + 10000;
+      final stopAt = target.partLocalEndMs < cap ? target.partLocalEndMs : cap;
       if (receipt?['requestedMs'] != target.partLocalStartMs ||
-          reached is! int || (reached - target.partLocalStartMs).abs() > 250 ||
-          receipt?['stopped'] is! bool) {
+          reached is! int || reached < 0 || reached >= target.partLocalEndMs ||
+          (reached - target.partLocalStartMs).abs() > 250 ||
+          position is! int || position < reached || position > stopAt + 250 ||
+          stopped is! bool || (!stopped && position == reached)) {
         throw StateError('LAB_TRANSCRIPT_PLAYBACK_RECEIPT_HOLD');
       }
       setState(() => _status = (receipt!['stopped'] == true ? '已停止；' : '播放預覽完成；') +

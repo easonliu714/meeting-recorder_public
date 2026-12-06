@@ -4,9 +4,7 @@ import android.Manifest
 import android.media.MediaPlayer
 import android.os.SystemClock
 import java.io.FileInputStream
-import java.io.FileOutputStream
 import java.io.File
-import java.security.MessageDigest
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import android.content.pm.PackageManager
@@ -456,86 +454,47 @@ class MainActivity : FlutterActivity() {
                 "LAB_TRANSCRIPT_CANCELLED_HOLD"
             }
         }
-        val original = File(path)
-        val cap = 512L * 1024L * 1024L
-        check(original.isFile && original.length() in 1..cap) {
-            "LAB_TRANSCRIPT_FILE_HOLD"
-        }
-        val snapshot = File.createTempFile("lab_transcript_", ".media", cacheDir)
-        try {
-            var count = 0L
-            val buffer = ByteArray(65536)
-            FileInputStream(original).use { input ->
-                FileOutputStream(snapshot).use { out ->
-                    while (true) {
-                        active()
-                        val n = input.read(buffer)
-                        if (n == -1) break
-                        count += n
-                        check(count <= cap) { "LAB_TRANSCRIPT_FILE_HOLD" }
-                        out.write(buffer, 0, n)
-                    }
-                    out.fd.sync()
-                }
-            }
-            check(count > 0 && snapshot.length() == count) { "LAB_TRANSCRIPT_FILE_HOLD" }
-            FileInputStream(snapshot).use { verified ->
-                val digest = MessageDigest.getInstance("SHA-256")
-                while (true) {
-                    active()
-                    val n = verified.read(buffer)
-                    if (n == -1) break
-                    digest.update(buffer, 0, n)
-                }
-                val actual = digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
-                check(actual == sha) { "LAB_TRANSCRIPT_SHA_HOLD" }
-                verified.channel.position(0)
+        return LabTranscriptPreviewGuard.withVerifiedSnapshot(
+            File(path), cacheDir, sha, ::active) { verified, count ->
+            val player = MediaPlayer()
+            try {
+                player.setDataSource(verified.fd, 0, count)
+                player.prepare()
+                LabTranscriptPreviewGuard.requireDuration(start, end, duration,
+                    player.duration.toLong())
                 active()
-                val player = MediaPlayer()
-                try {
-                    player.setDataSource(verified.fd, 0, count)
-                    player.prepare()
-                    val mediaDuration = player.duration.toLong()
-                    check(mediaDuration > 0 && end <= mediaDuration &&
-                          kotlin.math.abs(mediaDuration - duration) <= 1000) {
-                        "LAB_TRANSCRIPT_DURATION_HOLD"
-                    }
+                val seek = CountDownLatch(1)
+                player.setOnSeekCompleteListener { seek.countDown() }
+                if (android.os.Build.VERSION.SDK_INT >= 26)
+                    player.seekTo(start, MediaPlayer.SEEK_CLOSEST)
+                else player.seekTo(start.toInt())
+                val deadline = SystemClock.elapsedRealtime() + 5000
+                while (!seek.await(40, TimeUnit.MILLISECONDS)) {
                     active()
-                    val seek = CountDownLatch(1)
-                    player.setOnSeekCompleteListener { seek.countDown() }
-                    if (android.os.Build.VERSION.SDK_INT >= 26)
-                        player.seekTo(start, MediaPlayer.SEEK_CLOSEST)
-                    else player.seekTo(start.toInt())
-                    val deadline = SystemClock.elapsedRealtime() + 5000
-                    while (!seek.await(40, TimeUnit.MILLISECONDS)) {
-                        active()
-                        check(SystemClock.elapsedRealtime() < deadline) {
-                            "LAB_TRANSCRIPT_SEEK_TIMEOUT_HOLD"
-                        }
+                    check(SystemClock.elapsedRealtime() < deadline) {
+                        "LAB_TRANSCRIPT_SEEK_TIMEOUT_HOLD"
                     }
-                    val reached = player.currentPosition.toLong()
-                    check(kotlin.math.abs(reached - start) <= 250 && reached < end) {
-                        "LAB_TRANSCRIPT_SEEK_POSITION_HOLD"
-                    }
-                    active()
-                    player.start()
-                    val stopAt = minOf(end, start + 10000)
-                    val startedAt = SystemClock.elapsedRealtime()
-                    while (!sealedPreviewStop.get() && player.isPlaying &&
-                           player.currentPosition.toLong() < stopAt &&
-                           SystemClock.elapsedRealtime() - startedAt < 10000) {
-                        Thread.sleep(25)
-                    }
-                    return mapOf("requestedMs" to start, "seekMs" to reached,
-                        "positionMs" to player.currentPosition.toLong(),
-                        "stopped" to sealedPreviewStop.get())
-                } finally {
-                    player.release()
                 }
+                val reached = player.currentPosition.toLong()
+                LabTranscriptPreviewGuard.requireSeek(start, end, reached)
+                active()
+                player.start()
+                val stopAt = minOf(end, start + LabTranscriptPreviewGuard.MAX_PREVIEW_MS)
+                val startedAt = SystemClock.elapsedRealtime()
+                while (!sealedPreviewStop.get() && player.isPlaying &&
+                       player.currentPosition.toLong() < stopAt &&
+                       SystemClock.elapsedRealtime() - startedAt <
+                           LabTranscriptPreviewGuard.MAX_PREVIEW_MS) {
+                    Thread.sleep(25)
+                }
+                val position = player.currentPosition.toLong()
+                val stopped = sealedPreviewStop.get()
+                LabTranscriptPreviewGuard.requireReceipt(start, end, reached, position, stopped)
+                mapOf("requestedMs" to start, "seekMs" to reached,
+                    "positionMs" to position, "stopped" to stopped)
+            } finally {
+                player.release()
             }
-        } finally {
-            // Only the uniquely owned cache copy is removed, never the source.
-            snapshot.delete()
         }
     }
 

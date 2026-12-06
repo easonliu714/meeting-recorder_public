@@ -74,6 +74,26 @@ void main() {
       'positionMs': 10500, 'stopped': true});
     await tester.pumpAndSettle();
     expect(find.textContaining('實際定位 00:00:10.000'), findsOneWidget);
+    // An out-of-range native receipt cannot be shown as a completed preview.
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call);
+      if (call.method == 'labTranscriptPreview') {
+        return {'requestedMs': 10000, 'seekMs': 10000,
+          'positionMs': 12000, 'stopped': false};
+      }
+      return null;
+    });
+    await tap('transcript-play-0');
+    expect(find.textContaining('定位播放 HOLD'), findsOneWidget);
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call);
+      if (call.method == 'labTranscriptPreview') {
+        throw PlatformException(code: 'LAB_TRANSCRIPT_SHA_HOLD');
+      }
+      return null;
+    });
+    await tap('transcript-play-0');
+    expect(find.textContaining('定位播放 HOLD'), findsOneWidget);
     await tester.tap(find.text('關閉'));
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);

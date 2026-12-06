@@ -116,7 +116,7 @@ jobs:
           kotlinc native/LabDPtsEvidence.kt tool/host_tests/LabDPtsEvidenceHostTest.kt -include-runtime -d /tmp/lab-d-hardware-pts-host.jar
           java -jar /tmp/lab-d-hardware-pts-host.jar
           # True (not accelerated) 60min checkpoint, 120min reminder + 150min cap.
-          kotlinc native/LabDLongClock.kt tool/host_tests/LabDLongClockHostTest.kt -include-runtime -d /tmp/lab-d-long-clock-host.jar
+          kotlinc native/LabDLongClock.kt native/LabTranscriptPreviewGuard.kt tool/host_tests/LabDLongClockHostTest.kt -include-runtime -d /tmp/lab-d-long-clock-host.jar
           java -jar /tmp/lab-d-long-clock-host.jar
           # Actual long-session PTS receipts, unavailable/reset/unaligned negative cases.
           kotlinc native/LabDLongPts.kt tool/host_tests/LabDLongPtsHostTest.kt -include-runtime -d /tmp/lab-d-long-pts-host.jar
