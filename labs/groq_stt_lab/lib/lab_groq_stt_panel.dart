@@ -341,6 +341,7 @@ class _LabGroqSttPanelState extends State<LabGroqSttPanel>
               key: const Key('ai-segmented-stt-section'),
               staged: widget.chunks,
               sourceSha256: widget.originalSourceSha256,
+              sourceFile: widget.sourceFile,
               savedRawByIndex: Map.unmodifiable(_receivedRaw),
               savedRawShaByIndex: Map.unmodifiable(_receivedRawSha),
               onDiagnostic: (code, data) =>

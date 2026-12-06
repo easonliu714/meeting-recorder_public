@@ -1,4 +1,6 @@
 import 'dart:io';
+import 'dart:async';
+import 'package:flutter/services.dart';
 import 'dart:convert';
 import 'package:crypto/crypto.dart';
 
@@ -18,6 +20,7 @@ import 'lab_overlap_timeline_report.dart';
 import 'lab_overlap_timeline_dialog.dart';
 import 'lab_gemini_source_mapping.dart';
 import 'lab_mapping_draft_store.dart';
+import 'lab_transcript_seek_plan.dart';
 
 /// Explicit, text-only Gemini Free AI draft and user-initiated offline ZIP.
 /// Original immutable Raw receipts and Journal are never modified.
@@ -29,6 +32,7 @@ class LabGroqAiReviewPanel extends StatefulWidget {
     required this.savedRawByIndex,
     required this.savedRawShaByIndex,
     this.client,
+    this.sourceFile,
     this.onDiagnostic,
     this.draftDirectory,
     this.restoreDraftForTest,
@@ -43,6 +47,7 @@ class LabGroqAiReviewPanel extends StatefulWidget {
 
   final List<LabStagedChunk> staged;
   final String sourceSha256;
+  final File? sourceFile;
   final Map<int, String> savedRawByIndex;
   final Map<int, String> savedRawShaByIndex;
   final LabGeminiFreeAiClient? client;
@@ -88,6 +93,15 @@ class _LabGroqAiReviewPanelState extends State<LabGroqAiReviewPanel> {
   String? _wholeDraftModel;
   bool _wholePersisted = false;
   LabImportedSegmentedStt? _offlineImport;
+  static const _transcriptChannel = MethodChannel('groq_stt_lab/offline_audio');
+  bool _transcriptOpen = false;
+
+  void _stopTranscript() {
+    if (_transcriptOpen) {
+      unawaited(_transcriptChannel.invokeMethod<void>('labTranscriptPreviewStop')
+          .catchError((Object _) {}));
+    }
+  }
 
   @override
   void initState() {
@@ -100,6 +114,13 @@ class _LabGroqAiReviewPanelState extends State<LabGroqAiReviewPanel> {
   @override
   void didUpdateWidget(covariant LabGroqAiReviewPanel oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.sourceFile?.path != widget.sourceFile?.path ||
+        oldWidget.sourceSha256 != widget.sourceSha256 ||
+        oldWidget.staged != widget.staged ||
+        oldWidget.savedRawByIndex != widget.savedRawByIndex ||
+        oldWidget.savedRawShaByIndex != widget.savedRawShaByIndex) {
+      _stopTranscript();
+    }
     if (oldWidget.sourceSha256 != widget.sourceSha256 ||
         oldWidget.staged.length != widget.staged.length) {
       _offlineImport = null;
@@ -115,6 +136,7 @@ class _LabGroqAiReviewPanelState extends State<LabGroqAiReviewPanel> {
 
   @override
   void dispose() {
+    _stopTranscript();
     _key.clear();
     _key.dispose();
     _participants.dispose();
@@ -453,17 +475,20 @@ class _LabGroqAiReviewPanelState extends State<LabGroqAiReviewPanel> {
 
   // Rebuild from complete, SHA-verified evidence rather than trusting a
   // previous dialog or a user-supplied response's source identity.
-  LabOverlapTimelineReport _mappingReport() {
+  List<LabOverlapPartInput> _mappingParts() {
     final bundle = _bundle();
     if (!bundle.complete || _rawFingerprints() == null) {
       throw StateError('LAB_OVERLAP_SOURCE_OR_COMPLETE_HOLD');
     }
-    return LabOverlapTimelineReport.build([
+    return [
       LabOverlapPartInput(sourceSha256: widget.sourceSha256,
         logicalStartMs: 0, durationMs: widget.staged.last.coreEndMs,
         staged: widget.staged, bundle: bundle),
-    ]);
+    ];
   }
+
+  LabOverlapTimelineReport _mappingReport() =>
+      LabOverlapTimelineReport.build(_mappingParts());
 
   void _requireMappingCurrent(LabOverlapTimelineReport before) {
     if (_mappingReport().sourceBindingSha256 != before.sourceBindingSha256) {
@@ -607,6 +632,9 @@ class _LabGroqAiReviewPanelState extends State<LabGroqAiReviewPanel> {
           if (!restored)
             OutlinedButton(onPressed: () => Navigator.pop(dialog, 'save'),
               child: const Text('本機保存逐字稿草稿')),
+          if (widget.sourceFile != null)
+            OutlinedButton(onPressed: () => Navigator.pop(dialog, 'playback'),
+              child: const Text('逐字稿定位播放（不連線）')),
           FilledButton(onPressed: () => Navigator.pop(dialog, 'share'),
             child: const Text('匯出來源映射複核稿')),
         ],
@@ -615,6 +643,9 @@ class _LabGroqAiReviewPanelState extends State<LabGroqAiReviewPanel> {
     if (!mounted) return;
     // Recheck even when dismissing the modal: stale input cannot be reused.
     _requireMappingCurrent(report);
+    if (action == 'playback') {
+      await _showTranscriptPlayback(report, mapping);
+    }
     if (action == 'share') await _shareMapping(preview);
     if (action == 'save') {
       if (widget.saveMappingForTest != null) {
@@ -625,6 +656,37 @@ class _LabGroqAiReviewPanelState extends State<LabGroqAiReviewPanel> {
       if (!mounted) return;
       _requireMappingCurrent(report);
       setState(() => _status = '本機來源映射草稿已保存；可重新匯入相同來源後恢復。');
+    }
+  }
+
+  Future<void> _showTranscriptPlayback(LabOverlapTimelineReport report,
+      LabGeminiSourceMapping mapping) async {
+    _requireMappingCurrent(report);
+    final source = widget.sourceFile;
+    if (source == null) throw StateError('LAB_TRANSCRIPT_SEEK_SOURCE_HOLD');
+    final plan = LabTranscriptSeekPlan.build(parts: _mappingParts(), mapping: mapping);
+    _transcriptOpen = true;
+    try {
+      await showDialog<void>(context: context, builder: (_) =>
+          _LabTranscriptPlaybackDialog(mapping: mapping, plan: plan,
+            play: (target) async {
+              if (!mounted || widget.sourceFile?.path != source.path ||
+                  target.sourceSha256 != widget.sourceSha256) {
+                throw StateError('LAB_TRANSCRIPT_SEEK_SOURCE_HOLD');
+              }
+              _requireMappingCurrent(report);
+              return _transcriptChannel.invokeMapMethod<String, Object?>(
+                'labTranscriptPreview', {
+                  'sourcePath': source.path, 'sha256': target.sourceSha256,
+                  'startMs': target.partLocalStartMs, 'endMs': target.partLocalEndMs,
+                  'durationMs': target.partDurationMs,
+                });
+            },
+            stop: () => _transcriptChannel.invokeMethod<void>('labTranscriptPreviewStop'),
+          ));
+    } finally {
+      _stopTranscript();
+      _transcriptOpen = false;
     }
   }
 
@@ -1073,4 +1135,86 @@ class _LabGroqAiReviewPanelState extends State<LabGroqAiReviewPanel> {
       ],
     );
   }
+}
+
+
+/// An explicit bounded preview. Native reports measured seek position, not
+/// acoustic identity. No automatic playback when opening/restoring a draft.
+class _LabTranscriptPlaybackDialog extends StatefulWidget {
+  const _LabTranscriptPlaybackDialog({required this.mapping, required this.plan,
+    required this.play, required this.stop});
+  final LabGeminiSourceMapping mapping;
+  final LabTranscriptSeekPlan plan;
+  final Future<Map<String, Object?>?> Function(LabTranscriptSeekTarget) play;
+  final Future<void> Function() stop;
+  @override
+  State<_LabTranscriptPlaybackDialog> createState() => _LabTranscriptPlaybackDialogState();
+}
+
+class _LabTranscriptPlaybackDialogState extends State<_LabTranscriptPlaybackDialog> {
+  bool _playing = false;
+  String _status = '點選時間戳播放原始來源；每次最多 10 秒，待人工複核。';
+  static String _clock(int ms) =>
+      '${(ms ~/ 3600000).toString().padLeft(2, '0')}:'
+      '${(ms ~/ 60000 % 60).toString().padLeft(2, '0')}:'
+      '${(ms ~/ 1000 % 60).toString().padLeft(2, '0')}.'
+      '${(ms % 1000).toString().padLeft(3, '0')}';
+
+  Future<void> _play(LabTranscriptSeekTarget target) async {
+    if (_playing) return;
+    setState(() { _playing = true; _status = '核對原始來源並定位播放中…'; });
+    try {
+      final receipt = await widget.play(target);
+      if (!mounted) return;
+      final reached = receipt?['seekMs'];
+      if (receipt?['requestedMs'] != target.partLocalStartMs ||
+          reached is! int || (reached - target.partLocalStartMs).abs() > 250 ||
+          receipt?['stopped'] is! bool) {
+        throw StateError('LAB_TRANSCRIPT_PLAYBACK_RECEIPT_HOLD');
+      }
+      setState(() => _status = (receipt!['stopped'] == true ? '已停止；' : '播放預覽完成；') +
+          '實際定位 ' + _clock(reached) + '；非聲學驗證。');
+    } catch (_) {
+      if (mounted) setState(() => _status = '定位播放 HOLD；原始來源保留。');
+    } finally {
+      if (mounted) setState(() => _playing = false);
+    }
+  }
+
+  Future<void> _stop() async {
+    try {
+      await widget.stop();
+    } catch (_) {
+      if (mounted) setState(() => _status = '停止要求 HOLD。');
+    }
+  }
+
+  @override
+  void dispose() {
+    if (_playing) unawaited(widget.stop().catchError((Object _) {}));
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: const Text('逐字稿定位播放'),
+    content: SizedBox(width: 520, height: 360, child: Column(children: [
+      Text(_status, key: const Key('transcript-playback-status')),
+      Expanded(child: ListView.builder(itemCount: widget.plan.targets.length,
+        itemBuilder: (_, i) {
+          final t = widget.plan.targets[i];
+          return ListTile(key: Key('transcript-play-$i'), enabled: !_playing,
+            leading: const Icon(Icons.play_circle_outline),
+            title: Text(_clock(t.globalStartMs) + ' – ' + _clock(t.globalEndMs)),
+            subtitle: Text(t.sourceIds.join(', ') + ' ' +
+                (t.requiresOverlapReview ? '重疊待複核\n' : '\n') +
+                widget.mapping.rows[i].text),
+            onTap: _playing ? null : () => _play(t));
+        })),
+    ])),
+    actions: [
+      OutlinedButton(onPressed: _playing ? _stop : null, child: const Text('停止播放')),
+      TextButton(onPressed: () => Navigator.pop(context), child: const Text('關閉')),
+    ],
+  );
 }

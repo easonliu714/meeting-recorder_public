@@ -4,6 +4,11 @@ import android.Manifest
 import android.media.MediaPlayer
 import android.os.SystemClock
 import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.File
+import java.security.MessageDigest
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import android.content.pm.PackageManager
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -17,6 +22,7 @@ class MainActivity : FlutterActivity() {
     private val audioWorker = Executors.newSingleThreadExecutor()
     private val sealedPreviewRunning = AtomicBoolean(false)
     private val sealedPreviewStop = AtomicBoolean(false)
+    private val transcriptPreviewRunning = AtomicBoolean(false)
     private val probeRunning = AtomicBoolean(false)
     private val probeStop = AtomicBoolean(false)
     private var probeForeground = false
@@ -70,6 +76,49 @@ class MainActivity : FlutterActivity() {
                 } else {
                     LabBackgroundRecorderService.requestStop()
                     result.success(null)
+                }
+                return@setMethodCallHandler
+            }
+            if (call.method == "labTranscriptPreviewStop") {
+                if (transcriptPreviewRunning.get()) sealedPreviewStop.set(true)
+                result.success(null)
+                return@setMethodCallHandler
+            }
+            if (call.method == "labTranscriptPreview") {
+                val path = call.argument<String>("sourcePath")
+                val sha = call.argument<String>("sha256")
+                val start = call.argument<Number>("startMs")?.toLong()
+                val end = call.argument<Number>("endMs")?.toLong()
+                val duration = call.argument<Number>("durationMs")?.toLong()
+                if (path.isNullOrBlank() || sha == null ||
+                    !Regex("^[a-f0-9]{64}$").matches(sha) ||
+                    start == null || end == null || duration == null ||
+                    start < 0 || end <= start || end > duration ||
+                    duration > 48L * 3600000L || !probeForeground ||
+                    LabBackgroundRecorderService.isActive() || probeRunning.get() ||
+                    multiRunning.get() || !sealedPreviewRunning.compareAndSet(false, true)) {
+                    result.error("LAB_TRANSCRIPT_PLAYBACK_INPUT_HOLD", "Local playback held", null)
+                    return@setMethodCallHandler
+                }
+                sealedPreviewStop.set(false)
+                transcriptPreviewRunning.set(true)
+                audioWorker.execute {
+                    var receipt: Map<String, Any>? = null
+                    var failure: String? = null
+                    try {
+                        receipt = previewTranscript(path, sha, start, end, duration)
+                    } catch (e: Exception) {
+                        failure = e.message?.takeIf {
+                            Regex("^LAB_TRANSCRIPT_[A-Z0-9_]{2,55}_HOLD$").matches(it)
+                        } ?: "LAB_TRANSCRIPT_PLAYBACK_HOLD"
+                    } finally {
+                        transcriptPreviewRunning.set(false)
+                        sealedPreviewRunning.set(false)
+                    }
+                    runOnUiThread {
+                        if (failure == null) result.success(receipt)
+                        else result.error(failure!!, "Local playback held", null)
+                    }
                 }
                 return@setMethodCallHandler
             }
@@ -395,6 +444,98 @@ class MainActivity : FlutterActivity() {
                     }
                 }
             }
+        }
+    }
+
+    // The player consumes the same private descriptor that was independently
+    // hashed, not a reopened external path. The selected original is read-only.
+    private fun previewTranscript(path: String, sha: String, start: Long,
+                                  end: Long, duration: Long): Map<String, Any> {
+        fun active() {
+            check(!sealedPreviewStop.get() && !LabBackgroundRecorderService.isActive()) {
+                "LAB_TRANSCRIPT_CANCELLED_HOLD"
+            }
+        }
+        val original = File(path)
+        val cap = 512L * 1024L * 1024L
+        check(original.isFile && original.length() in 1..cap) {
+            "LAB_TRANSCRIPT_FILE_HOLD"
+        }
+        val snapshot = File.createTempFile("lab_transcript_", ".media", cacheDir)
+        try {
+            var count = 0L
+            val buffer = ByteArray(65536)
+            FileInputStream(original).use { input ->
+                FileOutputStream(snapshot).use { out ->
+                    while (true) {
+                        active()
+                        val n = input.read(buffer)
+                        if (n == -1) break
+                        count += n
+                        check(count <= cap) { "LAB_TRANSCRIPT_FILE_HOLD" }
+                        out.write(buffer, 0, n)
+                    }
+                    out.fd.sync()
+                }
+            }
+            check(count > 0 && snapshot.length() == count) { "LAB_TRANSCRIPT_FILE_HOLD" }
+            FileInputStream(snapshot).use { verified ->
+                val digest = MessageDigest.getInstance("SHA-256")
+                while (true) {
+                    active()
+                    val n = verified.read(buffer)
+                    if (n == -1) break
+                    digest.update(buffer, 0, n)
+                }
+                val actual = digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
+                check(actual == sha) { "LAB_TRANSCRIPT_SHA_HOLD" }
+                verified.channel.position(0)
+                active()
+                val player = MediaPlayer()
+                try {
+                    player.setDataSource(verified.fd, 0, count)
+                    player.prepare()
+                    val mediaDuration = player.duration.toLong()
+                    check(mediaDuration > 0 && end <= mediaDuration &&
+                          kotlin.math.abs(mediaDuration - duration) <= 1000) {
+                        "LAB_TRANSCRIPT_DURATION_HOLD"
+                    }
+                    active()
+                    val seek = CountDownLatch(1)
+                    player.setOnSeekCompleteListener { seek.countDown() }
+                    if (android.os.Build.VERSION.SDK_INT >= 26)
+                        player.seekTo(start, MediaPlayer.SEEK_CLOSEST)
+                    else player.seekTo(start.toInt())
+                    val deadline = SystemClock.elapsedRealtime() + 5000
+                    while (!seek.await(40, TimeUnit.MILLISECONDS)) {
+                        active()
+                        check(SystemClock.elapsedRealtime() < deadline) {
+                            "LAB_TRANSCRIPT_SEEK_TIMEOUT_HOLD"
+                        }
+                    }
+                    val reached = player.currentPosition.toLong()
+                    check(kotlin.math.abs(reached - start) <= 250 && reached < end) {
+                        "LAB_TRANSCRIPT_SEEK_POSITION_HOLD"
+                    }
+                    active()
+                    player.start()
+                    val stopAt = minOf(end, start + 10000)
+                    val startedAt = SystemClock.elapsedRealtime()
+                    while (!sealedPreviewStop.get() && player.isPlaying &&
+                           player.currentPosition.toLong() < stopAt &&
+                           SystemClock.elapsedRealtime() - startedAt < 10000) {
+                        Thread.sleep(25)
+                    }
+                    return mapOf("requestedMs" to start, "seekMs" to reached,
+                        "positionMs" to player.currentPosition.toLong(),
+                        "stopped" to sealedPreviewStop.get())
+                } finally {
+                    player.release()
+                }
+            }
+        } finally {
+            // Only the uniquely owned cache copy is removed, never the source.
+            snapshot.delete()
         }
     }
 

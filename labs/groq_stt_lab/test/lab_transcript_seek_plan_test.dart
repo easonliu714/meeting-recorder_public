@@ -1,6 +1,10 @@
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'dart:async';
+import 'package:groq_stt_lab/lab_groq_ai_review_panel.dart';
 import 'package:groq_stt_lab/lab_gemini_source_mapping.dart';
 import 'package:groq_stt_lab/lab_overlap_timeline_report.dart';
 import 'package:groq_stt_lab/lab_transcript_seek_plan.dart';
@@ -17,6 +21,64 @@ LabGeminiSourceMapping mapping(LabOverlapTimelineReport report) {
 }
 
 void main() {
+  testWidgets('explicit offline transcript playback uses exact source and stop',
+      (tester) async {
+    const channel = MethodChannel('groq_stt_lab/offline_audio');
+    final source = fixture.digest('source');
+    final s = fixture.stages(1, 5000);
+    final raw = {0: fixture.raw(10, 11, '原文')};
+    final report = LabOverlapTimelineReport.build([
+      fixture.input(source, 0, s, raw, unverifiedImportedZip: false),
+    ]);
+    final json = jsonEncode({
+      'schema': LabGeminiSourceMapping.schema,
+      'source_sha256': report.sourceBindingSha256,
+      'segments': [{'source_ids': ['R001'], 'text': '原文'}],
+    });
+    final calls = <MethodCall>[];
+    final pending = Completer<Map<String, Object?>>();
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call);
+      if (call.method == 'labTranscriptPreview') return pending.future;
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: SingleChildScrollView(
+      child: LabGroqAiReviewPanel(staged: s, sourceSha256: source,
+        sourceFile: File('selected.wav'), savedRawByIndex: raw,
+        savedRawShaByIndex: fixture.hashes(raw), restoreDraftForTest: (_, __) async => null,
+        readMappingJsonForTest: () async => json)))));
+    Future<void> tap(String key) async {
+      final f = find.byKey(Key(key));
+      await tester.ensureVisible(f);
+      await tester.tap(f);
+      await tester.pumpAndSettle();
+    }
+    await tap('ai-review-panel');
+    await tap('ai-import-mapping-offline');
+    expect(calls, isEmpty);
+    await tester.tap(find.text('逐字稿定位播放（不連線）'));
+    await tester.pumpAndSettle();
+    expect(calls, isEmpty);
+    await tap('transcript-play-0');
+    expect(calls.single.method, 'labTranscriptPreview');
+    expect(calls.single.arguments, {
+      'sourcePath': 'selected.wav', 'sha256': source,
+      'startMs': 10000, 'endMs': 11000, 'durationMs': 60000,
+    });
+    await tester.tap(find.text('停止播放'));
+    await tester.pumpAndSettle();
+    expect(calls.last.method, 'labTranscriptPreviewStop');
+    pending.complete({'requestedMs': 10000, 'seekMs': 10000,
+      'positionMs': 10500, 'stopped': true});
+    await tester.pumpAndSettle();
+    expect(find.textContaining('實際定位 00:00:10.000'), findsOneWidget);
+    await tester.tap(find.text('關閉'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
+
   test('separate Part-local clocks for identical text and stale binding HOLD', () {
     final s = fixture.stages(1, 5000);
     final raw = {0: fixture.raw(10, 11, '相同')};
