@@ -1,4 +1,4 @@
-package com.example.meeting_recorder.public_lab_v55.groq_stt_lab
+package com.example.meeting_recorder.public_lab_v56.groq_stt_lab
 
 import java.io.File
 import java.io.FileOutputStream
@@ -356,7 +356,7 @@ fun main(args:Array<String>) {
         case("actual child process exit preserves two committed Parts and isolated raw tail") { d,id,_ ->
             val child=ProcessBuilder(File(System.getProperty("java.home"),"bin/java").path,
                 "-cp",System.getProperty("java.class.path"),
-                "com.example.meeting_recorder.public_lab_v55.groq_stt_lab.LabMultiPartProofHostTestKt",
+                "com.example.meeting_recorder.public_lab_v56.groq_stt_lab.LabMultiPartProofHostTestKt",
                 "--fixture-abrupt-exit",d.path).inheritIO().start()
             if(!child.waitFor(30,java.util.concurrent.TimeUnit.SECONDS)){
                 child.destroyForcibly();error("fixture timeout")

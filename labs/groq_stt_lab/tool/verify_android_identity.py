@@ -9,7 +9,7 @@ import re
 import sys
 import xml.etree.ElementTree as ET
 
-EXPECTED_PACKAGE = "com.example.meeting_recorder.public_lab_v55.groq_stt_lab"
+EXPECTED_PACKAGE = "com.example.meeting_recorder.public_lab_v56.groq_stt_lab"
 ANDROID_NS = "{http://schemas.android.com/apk/res/android}"
 
 
@@ -55,7 +55,7 @@ def assert_launcher_identity(android_root: Path, package: str = EXPECTED_PACKAGE
         raise ValueError("LAB_LAUNCHER_MANIFEST_MISMATCH")
 
     location = android_root / "app/src/main/kotlin" / Path(*package.split("."))
-    for class_name in ("MainActivity", "GroqLabAudioDecoder", "LabMicPartRecorder"):
+    for class_name in ("MainActivity", "GroqLabAudioDecoder", "LabMicPartRecorder", "LabTranscriptPreviewGuard"):
         native = location / (class_name + ".kt")
         if not native.is_file():
             raise ValueError("LAB_NATIVE_FILE_MISSING_" + class_name.upper())

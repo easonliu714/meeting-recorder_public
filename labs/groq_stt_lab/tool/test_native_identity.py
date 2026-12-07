@@ -38,6 +38,9 @@ def fixture(root: Path) -> Path:
     (native / "LabMicPartRecorder.kt").write_text(
         f"package {EXPECTED_PACKAGE}\ninternal object LabMicPartRecorder {{}}\n",
         encoding="utf-8")
+    (native / "LabTranscriptPreviewGuard.kt").write_text(
+        f"package {EXPECTED_PACKAGE}\ninternal object LabTranscriptPreviewGuard {{}}\n",
+        encoding="utf-8")
     return android
 
 
@@ -62,7 +65,7 @@ class LauncherIdentityTests(unittest.TestCase):
     # A Private v20 package must never launch the independent Public v22 Lab.
     def test_private_v20_native_package_rejected_for_public_v22(self):
         self.assertEqual(
-            EXPECTED_PACKAGE, "com.example.meeting_recorder.public_lab_v55.groq_stt_lab"
+            EXPECTED_PACKAGE, "com.example.meeting_recorder.public_lab_v56.groq_stt_lab"
         )
         native = (self.android / "app/src/main/kotlin"
                   / Path(*EXPECTED_PACKAGE.split(".")) / "MainActivity.kt")
@@ -126,6 +129,12 @@ class LauncherIdentityTests(unittest.TestCase):
                   / Path(*EXPECTED_PACKAGE.split(".")))
         (native / "LabMicPartRecorder.kt").unlink()
         with self.assertRaisesRegex(ValueError, "LAB_NATIVE_FILE_MISSING_LABMICPARTRECORDER"):
+            assert_launcher_identity(self.android)
+
+    def test_missing_preview_guard_fails_closed(self):
+        native = self.android / "app/src/main/kotlin" / Path(*EXPECTED_PACKAGE.split("."))
+        (native / "LabTranscriptPreviewGuard.kt").unlink()
+        with self.assertRaisesRegex(ValueError, "LAB_NATIVE_FILE_MISSING_LABTRANSCRIPTPREVIEWGUARD"):
             assert_launcher_identity(self.android)
 
     def test_missing_native_activity_fails_closed(self):
