@@ -37,6 +37,49 @@ LabOverlapPartInput input(String sha, int offset, List<LabStagedChunk> s,
         unverifiedImportedZip: unverifiedImportedZip));
 
 void main() {
+
+  test('B01-G1 exclusive source reservation survives reopen', () async {
+    final dir = await Directory.systemTemp.createTemp('mapping_submit_');
+    addTearDown(() => dir.delete(recursive: true));
+    final source = digest('source');
+    final binding = digest('binding');
+    final guard = LabMappingSubmissionGuard(dir);
+    expect(await guard.reserve(source, binding), isTrue);
+    final marker = dir.listSync().whereType<File>().single;
+    expect(marker.uri.pathSegments.last, source + '.json');
+    final before = await marker.readAsString();
+    expect(jsonDecode(before), {
+      'schema': 'LAB_MAPPING_SUBMISSION_V1',
+      'source_sha256': source,
+      'binding_sha256': binding,
+      'state': 'SUBMIT_UNKNOWN',
+    });
+    final reopened = LabMappingSubmissionGuard(dir);
+    expect(await reopened.reserve(source, binding), isFalse);
+    expect(await reopened.reserve(source, digest('changed')), isFalse);
+    expect(await marker.readAsString(), before);
+    expect(await reopened.reserve(digest('other'), binding), isTrue);
+    expect(dir.listSync().length, 2);
+  });
+
+  test('B01-G1 invalid digests and storage errors fail closed', () async {
+    final dir = await Directory.systemTemp.createTemp('mapping_submit_');
+    addTearDown(() => dir.delete(recursive: true));
+    final child = Directory(dir.path + Platform.pathSeparator + 'markers');
+    final guard = LabMappingSubmissionGuard(child);
+    final source = digest('source');
+    final binding = digest('binding');
+    expect(await guard.reserve('../invalid', binding), isFalse);
+    expect(await guard.reserve(source, binding.toUpperCase()), isFalse);
+    expect(await guard.reserve(source + '\n', binding), isFalse);
+    expect(await guard.reserve(source, ''), isFalse);
+    expect(await child.exists(), isFalse);
+    final obstruction = File(child.path);
+    await obstruction.writeAsString('retain', flush: true);
+    expect(await guard.reserve(source, binding), isFalse);
+    expect(await obstruction.readAsString(), 'retain');
+  });
+
   test('v55 immutable mapping snapshots restore by exact report after reopen',
       () async {
     final dir = await Directory.systemTemp.createTemp('mapping_store_');

@@ -19,7 +19,7 @@ jobs:
     timeout-minutes: 55
     env:
       # Authorized isolated v56 delivery; preserve all accepted earlier sandboxes.
-      LAB_BUILD_MODE: delivery
+      LAB_BUILD_MODE: source
       EXPECTED_APP_ID: com.example.meeting_recorder.public_lab_v56.groq_stt_lab
       PUBLIC_BASE_HEAD: c0c993c00c72e79b9b72697b4b2205b66168f026
       V21_HEAD: 710e0df35d02dd6c0883db68bb34db66174c427c

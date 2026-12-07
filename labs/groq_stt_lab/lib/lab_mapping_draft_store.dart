@@ -128,3 +128,44 @@ final class LabMappingDraftStore {
     }
   }
 }
+
+/// One-shot, app-private reservation keyed by the original source digest.
+/// A failed or uncertain submission is never automatically retried.
+/// This is not a power-loss or directory-fsync durability guarantee.
+final class LabMappingSubmissionGuard {
+  const LabMappingSubmissionGuard(this.directory);
+  final Directory directory;
+  static final _digest = RegExp(r'^[0-9a-f]{64}$');
+
+  Future<bool> reserve(String sourceSha256, String bindingSha256) async {
+    if (sourceSha256.length != 64 ||
+        bindingSha256.length != 64 ||
+        !_digest.hasMatch(sourceSha256) ||
+        !_digest.hasMatch(bindingSha256)) {
+      return false;
+    }
+    try {
+      await directory.create(recursive: true);
+      if (await FileSystemEntity.type(directory.path, followLinks: false) !=
+          FileSystemEntityType.directory) {
+        return false;
+      }
+      final marker = File(
+          directory.path + Platform.pathSeparator + sourceSha256 + '.json');
+      // Exclusive creation is the reservation boundary. Never open an
+      // existing marker for writing, even if it is empty or malformed.
+      await marker.create(exclusive: true);
+      final body = jsonEncode({
+        'schema': 'LAB_MAPPING_SUBMISSION_V1',
+        'source_sha256': sourceSha256,
+        'binding_sha256': bindingSha256,
+        'state': 'SUBMIT_UNKNOWN',
+      });
+      await marker.writeAsString(body, flush: true);
+      return await marker.readAsString() == body;
+    } catch (_) {
+      // Retain any marker created before an I/O failure.
+      return false;
+    }
+  }
+}
