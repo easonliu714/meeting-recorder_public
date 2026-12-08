@@ -191,12 +191,18 @@ void main() {
       (tester) async {
     final sha = digest('source'), s = stages(1, 5000);
     final r = {0:raw(10, 11, '原文')};
+    final root = Directory.systemTemp.createTempSync('mapping_consent_');
+    addTearDown(() => root.deleteSync(recursive: true));
+    final markerDir = Directory(root.path + Platform.pathSeparator +
+        'groq_lab_mapping_submit_v1');
+    final called = Completer<void>();
     final pending = Completer<LabGeminiSourceMapping>();
     LabOverlapTimelineReport? sent;
     var calls = 0;
     Widget page(String source) => MaterialApp(home: Scaffold(
       body: SingleChildScrollView(child: LabGroqAiReviewPanel(
         staged: s, sourceSha256: source, savedRawByIndex: r,
+        draftDirectory: root,
         savedRawShaByIndex: hashes(r), restoreDraftForTest: (_, __) async => null,
         listModelsForTest: (_) async => ['gemini-2.5-flash'],
         testModelForTest: (_, __) async => true,
@@ -204,8 +210,16 @@ void main() {
           expect(key, 'test_session_key');
           expect(model, 'gemini-2.5-flash');
           expect(consent, isTrue);
+          final marker = File(markerDir.path + Platform.pathSeparator + sha + '.json');
+          expect(jsonDecode(marker.readAsStringSync()), {
+            'schema': 'LAB_MAPPING_SUBMISSION_V1',
+            'source_sha256': sha,
+            'binding_sha256': report.sourceBindingSha256,
+            'state': 'SUBMIT_UNKNOWN',
+          });
           calls++;
           sent = report;
+          called.complete();
           return pending.future;
         },
       )),
@@ -238,9 +252,14 @@ void main() {
     await tester.tap(find.text('取消'));
     await tester.pumpAndSettle();
     expect(calls, 0);
+    expect(markerDir.existsSync(), isFalse);
     expect(tester.widget<FilledButton>(online).onPressed, isNotNull);
-    await tapKey('ai-run-mapping-online');
-    await tester.tap(find.text('明確同意'));
+    await tester.runAsync(() async {
+      await tapKey('ai-run-mapping-online');
+      await tester.tap(find.text('明確同意'));
+      await tester.pump();
+      await called.future.timeout(const Duration(seconds: 5));
+    });
     await tester.pumpAndSettle();
     expect(calls, 1);
     expect(tester.widget<FilledButton>(online).onPressed, isNull);
@@ -268,11 +287,17 @@ void main() {
         (tester) async {
       final sha = digest('source'), s = stages(1, 5000);
       final r = {0:raw(10, 11, '原文')};
+      final root = Directory.systemTemp.createTempSync('mapping_consent_');
+      addTearDown(() => root.deleteSync(recursive: true));
+      final markerDir = Directory(root.path + Platform.pathSeparator +
+          'groq_lab_mapping_submit_v1');
+      final called = Completer<void>();
       var calls = 0;
       String? exported;
       Widget page(String source) => MaterialApp(home: Scaffold(
         body: SingleChildScrollView(child: LabGroqAiReviewPanel(
           staged: s, sourceSha256: source, savedRawByIndex: r,
+          draftDirectory: root,
           savedRawShaByIndex: hashes(r),
           restoreDraftForTest: (_, __) async => null,
           listModelsForTest: (_) async => ['gemini-2.5-flash'],
@@ -282,7 +307,10 @@ void main() {
             expect(key, 'test_session_key');
             expect(model, 'gemini-2.5-flash');
             expect(consent, isTrue);
+            final marker = File(markerDir.path + Platform.pathSeparator + sha + '.json');
+            expect(jsonDecode(marker.readAsStringSync())['state'], 'SUBMIT_UNKNOWN');
             calls++;
+            called.complete();
             return LabGeminiSourceMapping.parse(report, jsonEncode({
               'schema': LabGeminiSourceMapping.schema,
               'source_sha256': report.sourceBindingSha256,
@@ -311,18 +339,31 @@ void main() {
       await tapKey('ai-model-test');
       await tester.tap(find.text('明確同意'));
       await tester.pumpAndSettle();
-      await tapKey('ai-run-mapping-online');
-      expect(find.text('明確同意 Gemini 來源映射解析'), findsOneWidget);
-      expect(calls, 0);
-      if (changeBeforeSend) {
-        await tester.pumpWidget(page(digest('other')));
-        await tester.pumpAndSettle();
+      Future<void> confirmMapping() async {
+        await tapKey('ai-run-mapping-online');
+        expect(find.text('明確同意 Gemini 來源映射解析'), findsOneWidget);
+        expect(calls, 0);
+        expect(markerDir.existsSync(), isFalse);
+        if (changeBeforeSend) {
+          await tester.pumpWidget(page(digest('other')));
+          await tester.pumpAndSettle();
+        }
+        await tester.tap(find.text('明確同意'));
+        await tester.pump();
       }
-      await tester.tap(find.text('明確同意'));
+      if (changeBeforeSend) {
+        await confirmMapping();
+      } else {
+        await tester.runAsync(() async {
+          await confirmMapping();
+          await called.future.timeout(const Duration(seconds: 5));
+        });
+      }
       await tester.pumpAndSettle();
       final previewFinder = find.byKey(const Key('ai-mapping-preview'));
       if (changeBeforeSend) {
         expect(calls, 0);
+        expect(markerDir.existsSync(), isFalse);
         expect(previewFinder, findsNothing);
         expect(find.textContaining('LAB_GEMINI_MAPPING_SOURCE_HOLD'),
             findsOneWidget);

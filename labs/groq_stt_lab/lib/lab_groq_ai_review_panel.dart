@@ -712,6 +712,7 @@ class _LabGroqAiReviewPanelState extends State<LabGroqAiReviewPanel> {
     // Lock the UI before showing consent and snapshot the exact source.
     setState(() => _busy = true);
     try {
+      final source = widget.sourceSha256;
       final report = _mappingReport();
       final binding = report.sourceBindingSha256;
       final input = LabGeminiSourceMapping.requestJson(report);
@@ -727,7 +728,8 @@ class _LabGroqAiReviewPanelState extends State<LabGroqAiReviewPanel> {
           '一次傳送給 Google Gemini（模型：' + selected + '）。'
           '不傳錄音、ZIP、Raw JSON、與會者名單、字典或既有草稿。'
           'Free Tier 可能使用輸入改善產品；請確認會議隱私、未啟用付費計費及額度。'
-          '只發出一次請求，不自動重送或換模型。'
+          '同一原始來源在此 App 資料範圍內只允許一次提交；'
+          '即使中斷、失敗或重啟也不自動重送或換模型。'
           '結果是待人工複核的草稿，時間由本機來源推導。');
       if (!mounted) return;
       if (!allowed) {
@@ -735,6 +737,22 @@ class _LabGroqAiReviewPanelState extends State<LabGroqAiReviewPanel> {
         return;
       }
       _requireMappingConsentContext(report, selected, key);
+      // Persist an irreversible reservation before the transport can run.
+      // An interrupted write or uncertain request never releases the source.
+      final root = widget.draftDirectory ?? await getApplicationSupportDirectory();
+      if (!mounted) return;
+      _requireMappingConsentContext(report, selected, key);
+      if (widget.sourceSha256 != source || _attempted) {
+        throw StateError('LAB_AI_MAPPING_CONSENT_CONTEXT_HOLD');
+      }
+      final guard = LabMappingSubmissionGuard(Directory(
+          root.path + Platform.pathSeparator + 'groq_lab_mapping_submit_v1'));
+      final reserved = await guard.reserve(source, binding);
+      if (!mounted) return;
+      _requireMappingConsentContext(report, selected, key);
+      if (widget.sourceSha256 != source || !reserved) {
+        throw StateError('LAB_AI_MAPPING_SUBMISSION_HOLD');
+      }
       if (_attempted || !_mappingAttemptedBindings.add(binding)) {
         throw StateError('LAB_AI_MAPPING_ALREADY_ATTEMPTED_HOLD');
       }
