@@ -36,6 +36,21 @@ LabOverlapPartInput input(String sha, int offset, List<LabStagedChunk> s,
         savedRawByIndex: r, savedRawShaByIndex: hashes(r),
         unverifiedImportedZip: unverifiedImportedZip));
 
+// Keep UI interactions and assertions in the widget test's FakeAsync zone.
+// Yield to real file I/O separately, then pump FakeAsync continuations.
+// Awaiting a FakeAsync-created Completer inside runAsync can deadlock.
+Future<void> pumpUntilMapping(WidgetTester tester,
+    bool Function() ready, String label) async {
+  for (var i = 0; i < 250; i++) {
+    await tester.pump();
+    if (ready()) return;
+    await tester.runAsync(() async {
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    });
+  }
+  fail('Mapping UI did not reach expected state: ' + label);
+}
+
 void main() {
 
   test('B01-G1 exclusive source reservation survives reopen', () async {
@@ -195,7 +210,6 @@ void main() {
     addTearDown(() => root.deleteSync(recursive: true));
     final markerDir = Directory(root.path + Platform.pathSeparator +
         'groq_lab_mapping_submit_v1');
-    final called = Completer<void>();
     final pending = Completer<LabGeminiSourceMapping>();
     LabOverlapTimelineReport? sent;
     var calls = 0;
@@ -219,7 +233,6 @@ void main() {
           });
           calls++;
           sent = report;
-          called.complete();
           return pending.future;
         },
       )),
@@ -254,12 +267,9 @@ void main() {
     expect(calls, 0);
     expect(markerDir.existsSync(), isFalse);
     expect(tester.widget<FilledButton>(online).onPressed, isNotNull);
-    await tester.runAsync(() async {
-      await tapKey('ai-run-mapping-online');
-      await tester.tap(find.text('明確同意'));
-      await tester.pump();
-      await called.future.timeout(const Duration(seconds: 5));
-    });
+    await tapKey('ai-run-mapping-online');
+    await tester.tap(find.text('明確同意'));
+    await pumpUntilMapping(tester, () => calls == 1, 'reserved transport');
     await tester.pumpAndSettle();
     expect(calls, 1);
     expect(tester.widget<FilledButton>(online).onPressed, isNull);
@@ -291,7 +301,6 @@ void main() {
       addTearDown(() => root.deleteSync(recursive: true));
       final markerDir = Directory(root.path + Platform.pathSeparator +
           'groq_lab_mapping_submit_v1');
-      final called = Completer<void>();
       var calls = 0;
       String? exported;
       Widget page(String source) => MaterialApp(home: Scaffold(
@@ -310,7 +319,6 @@ void main() {
             final marker = File(markerDir.path + Platform.pathSeparator + sha + '.json');
             expect(jsonDecode(marker.readAsStringSync())['state'], 'SUBMIT_UNKNOWN');
             calls++;
-            called.complete();
             return LabGeminiSourceMapping.parse(report, jsonEncode({
               'schema': LabGeminiSourceMapping.schema,
               'source_sha256': report.sourceBindingSha256,
@@ -351,13 +359,12 @@ void main() {
         await tester.tap(find.text('明確同意'));
         await tester.pump();
       }
-      if (changeBeforeSend) {
-        await confirmMapping();
-      } else {
-        await tester.runAsync(() async {
-          await confirmMapping();
-          await called.future.timeout(const Duration(seconds: 5));
-        });
+      await confirmMapping();
+      if (!changeBeforeSend) {
+        await pumpUntilMapping(tester, () =>
+            calls == 1 &&
+            find.byKey(const Key('ai-mapping-preview')).evaluate().isNotEmpty,
+            'reserved transport and preview');
       }
       await tester.pumpAndSettle();
       final previewFinder = find.byKey(const Key('ai-mapping-preview'));
@@ -381,6 +388,7 @@ void main() {
         expect(preview, contains('修正稿'));
         expect(exported, isNull);
         await tester.tap(find.text('匯出來源映射複核稿'));
+        await pumpUntilMapping(tester, () => exported != null, 'explicit export');
         await tester.pumpAndSettle();
         expect(exported, preview);
         expect(tester.widget<FilledButton>(
