@@ -399,6 +399,135 @@ void main() {
     });
   }
 
+  // B01-G3: recreate the actual widget against the same on-disk
+  // reservation. Inject transport only; never mock the persistent guard.
+  for (final timeoutFirst in [true, false]) {
+    testWidgets('B01-G3 remount rejects same-source replay after ' +
+        (timeoutFirst ? 'timeout' : 'success'), (tester) async {
+      final source = digest('remount source');
+      final other = digest('remount other');
+      final s = stages(1, 5000);
+      final r = {0: raw(10, 11, '原文')};
+      final root = Directory.systemTemp.createTempSync('mapping_remount_');
+      addTearDown(() => root.deleteSync(recursive: true));
+      final markers = Directory(root.path + Platform.pathSeparator +
+          'groq_lab_mapping_submit_v1');
+      File marker(String sha) => File(markers.path +
+          Platform.pathSeparator + sha + '.json');
+      var calls = 0;
+      LabGeminiSourceMapping proposal(LabOverlapTimelineReport report) =>
+          LabGeminiSourceMapping.parse(report, jsonEncode({
+            'schema': LabGeminiSourceMapping.schema,
+            'source_sha256': report.sourceBindingSha256,
+            'segments': [{'source_ids': ['R001'], 'text': '修正稿'}],
+          }));
+      Widget page(String sha) => MaterialApp(home: Scaffold(
+        body: SingleChildScrollView(child: LabGroqAiReviewPanel(
+          staged: s, sourceSha256: sha, savedRawByIndex: r,
+          savedRawShaByIndex: hashes(r), draftDirectory: root,
+          restoreDraftForTest: (_, __) async => null,
+          readMappingJsonForTest: () async => jsonEncode({
+            'schema': LabGeminiSourceMapping.schema,
+            'source_sha256': LabOverlapTimelineReport.build([
+              input(sha, 0, s, r, unverifiedImportedZip: false),
+            ]).sourceBindingSha256,
+            'segments': [{'source_ids': ['R001'], 'text': '離線稿'}],
+          }),
+          listModelsForTest: (_) async => ['gemini-2.5-flash'],
+          testModelForTest: (_, __) async => true,
+          reviewMappingForTest: (key, model, report, consent) async {
+            expect(consent, isTrue);
+            expect(jsonDecode(marker(sha).readAsStringSync()), {
+              'schema': 'LAB_MAPPING_SUBMISSION_V1',
+              'source_sha256': sha,
+              'binding_sha256': report.sourceBindingSha256,
+              'state': 'SUBMIT_UNKNOWN',
+            });
+            calls++;
+            if (timeoutFirst && calls == 1) {
+              throw TimeoutException('synthetic transport timeout');
+            }
+            return proposal(report);
+          },
+        )),
+      ));
+      Future<void> tapKey(String name) async {
+        final finder = find.byKey(Key(name));
+        await tester.ensureVisible(finder);
+        await tester.tap(finder);
+        await tester.pumpAndSettle();
+      }
+      Future<void> mount(String sha) async {
+        await tester.pumpWidget(const SizedBox());
+        await tester.pumpAndSettle();
+        await tester.pumpWidget(page(sha));
+        await tapKey('ai-review-panel');
+        final key = find.byKey(const Key('ai-api-key'));
+        await tester.ensureVisible(key);
+        await tester.enterText(key, 'test_session_key');
+        await tester.pumpAndSettle();
+        await tapKey('ai-list-models');
+        await tapKey('ai-select-model');
+        await tester.tap(find.text('gemini-2.5-flash').last);
+        await tester.pumpAndSettle();
+        await tapKey('ai-free-confirmed');
+        await tapKey('ai-model-test');
+        await tester.tap(find.text('明確同意'));
+        await tester.pumpAndSettle();
+      }
+      Future<void> consent() async {
+        await tapKey('ai-run-mapping-online');
+        expect(find.text('明確同意 Gemini 來源映射解析'), findsOneWidget);
+        await tester.tap(find.text('明確同意'));
+        await tester.pump();
+      }
+      final preview = find.byKey(const Key('ai-mapping-preview'));
+      await mount(source);
+      await consent();
+      await pumpUntilMapping(tester, () => calls == 1 &&
+          (timeoutFirst
+              ? find.textContaining('Gemini 來源映射 HOLD').evaluate().isNotEmpty
+              : preview.evaluate().isNotEmpty), 'first transport outcome');
+      await tester.pumpAndSettle();
+      expect(calls, 1);
+      expect(preview, timeoutFirst ? findsNothing : findsOneWidget);
+      final saved = marker(source).readAsStringSync();
+      expect(saved, isNot(contains('test_session_key')));
+      expect(saved, isNot(contains('原文')));
+      expect(markers.listSync().length, 1);
+
+      // New State, same source and directory, explicit fresh consent.
+      await mount(source);
+      await consent();
+      await pumpUntilMapping(tester, () => find.textContaining(
+          'LAB_AI_MAPPING_SUBMISSION_HOLD').evaluate().isNotEmpty,
+          'persisted same-source replay refusal');
+      await tester.pumpAndSettle();
+      expect(calls, 1);
+      expect(preview, findsNothing);
+      expect(marker(source).readAsStringSync(), saved);
+      expect(markers.listSync().length, 1);
+
+      // Local offline import remains usable after online replay refusal.
+      await tapKey('ai-import-mapping-offline');
+      expect(preview, findsOneWidget);
+      expect(calls, 1);
+      expect(marker(source).readAsStringSync(), saved);
+
+      // A genuinely different source is allowed after fresh consent.
+      await mount(other);
+      await consent();
+      await pumpUntilMapping(tester, () => calls == 2 &&
+          preview.evaluate().isNotEmpty, 'different-source positive control');
+      await tester.pumpAndSettle();
+      expect(calls, 2);
+      expect(marker(source).readAsStringSync(), saved);
+      expect(marker(other).existsSync(), isTrue);
+      expect(markers.listSync().length, 2);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
   testWidgets('v54 offline mapping validates and exports local times and Raw text',
       (tester) async {
     final sha = digest('source'), s = stages(1, 5000);
