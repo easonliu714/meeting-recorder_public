@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
@@ -51,6 +52,24 @@ Future<void> pumpUntilMapping(WidgetTester tester,
   fail('Mapping UI did not reach expected state: ' + label);
 }
 
+// Top-level isolate entry point: pass only sendable values and reconstruct
+// the actual filesystem guard independently in each worker.
+Future<void> mappingReservationWorker(List<Object> args) async {
+  final ready = args[0] as SendPort;
+  final result = args[1] as SendPort;
+  final start = ReceivePort();
+  try {
+    ready.send(start.sendPort);
+    await start.first;
+    final binding = args[4] as String;
+    final reserved = await LabMappingSubmissionGuard(Directory(args[2] as String))
+        .reserve(args[3] as String, binding);
+    result.send([reserved, binding]);
+  } finally {
+    start.close();
+  }
+}
+
 void main() {
 
   test('B01-G1 exclusive source reservation survives reopen', () async {
@@ -93,6 +112,91 @@ void main() {
     await obstruction.writeAsString('retain', flush: true);
     expect(await guard.reserve(source, binding), isFalse);
     expect(await obstruction.readAsString(), 'retain');
+  });
+
+  test('B01-G4 independent isolates race the same durable source', () async {
+    final dir = await Directory.systemTemp.createTemp('mapping_race_');
+    addTearDown(() => dir.delete(recursive: true));
+    final source = digest('race source');
+    final bindingA = digest('race binding A');
+    final bindingB = digest('race binding B');
+    final path = dir.path;
+    final ready = ReceivePort();
+    final results = ReceivePort();
+    final workers = <Isolate>[];
+    try {
+      // Both isolates announce readiness before either is released.
+      final startPorts = ready.take(2).cast<SendPort>().toList();
+      final outcomes = results.take(2).toList();
+      for (final binding in [bindingA, bindingB]) {
+        workers.add(await Isolate.spawn(
+            mappingReservationWorker,
+            [ready.sendPort, results.sendPort, path, source, binding]));
+      }
+      for (final port in await startPorts.timeout(const Duration(seconds: 10))) {
+        port.send(true);
+      }
+      final values = await outcomes.timeout(const Duration(seconds: 10));
+      expect(values.where((v) => (v as List)[0] == true).length, 1);
+      expect(values.where((v) => (v as List)[0] == false).length, 1);
+      final winner = values.singleWhere((v) => (v as List)[0] == true) as List;
+      final marker = dir.listSync().whereType<File>().single;
+      expect(dir.listSync().length, 1);
+      expect(marker.uri.pathSegments.last, source + '.json');
+      final before = await marker.readAsString();
+      expect(jsonDecode(before), {
+        'schema': 'LAB_MAPPING_SUBMISSION_V1',
+        'source_sha256': source,
+        'binding_sha256': winner[1],
+        'state': 'SUBMIT_UNKNOWN',
+      });
+      final reopened = LabMappingSubmissionGuard(dir);
+      expect(await reopened.reserve(source, digest('new binding')), isFalse);
+      expect(await marker.readAsString(), before);
+      expect(await reopened.reserve(digest('different source'), bindingA), isTrue);
+      expect(dir.listSync().length, 2);
+    } finally {
+      for (final worker in workers) {
+        worker.kill(priority: Isolate.immediate);
+      }
+      ready.close();
+      results.close();
+    }
+  });
+
+  test('B01-G4 malformed and obstructed reservations retain original bytes',
+      () async {
+    final dir = await Directory.systemTemp.createTemp('mapping_corrupt_');
+    addTearDown(() => dir.delete(recursive: true));
+    final guard = LabMappingSubmissionGuard(dir);
+    final binding = digest('valid binding');
+    final cases = <List<int>>[
+      [],
+      utf8.encode('{"schema":"LAB_MAPPING'),
+      [0xff, 0xfe, 0x00, 0x81],
+      utf8.encode('{"state":"CORRUPT"}'),
+    ];
+    for (var i = 0; i < cases.length; i++) {
+      final source = digest('corrupt source ' + i.toString());
+      final marker = File(dir.path + Platform.pathSeparator + source + '.json');
+      await marker.writeAsBytes(cases[i], flush: true);
+      expect(await guard.reserve(source, binding), isFalse);
+      expect(await marker.readAsBytes(), cases[i]);
+    }
+    final blockedSource = digest('directory obstruction');
+    final obstruction = Directory(
+        dir.path + Platform.pathSeparator + blockedSource + '.json');
+    await obstruction.create();
+    expect(await guard.reserve(blockedSource, binding), isFalse);
+    expect(await obstruction.exists(), isTrue);
+    expect(await obstruction.list().isEmpty, isTrue);
+    final invalidRoot = File(dir.path + Platform.pathSeparator + 'invalid_root');
+    await invalidRoot.writeAsString('preserve', flush: true);
+    expect(await LabMappingSubmissionGuard(Directory(invalidRoot.path))
+        .reserve(digest('io source'), binding), isFalse);
+    expect(await invalidRoot.readAsString(), 'preserve');
+    expect(await guard.reserve(digest('new valid source'), binding), isTrue);
+    expect(dir.listSync().length, cases.length + 3);
   });
 
   test('v55 immutable mapping snapshots restore by exact report after reopen',
