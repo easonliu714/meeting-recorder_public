@@ -632,6 +632,99 @@ void main() {
     });
   }
 
+  testWidgets('B01-G6 offline diagnostic is durable and isolated from transport',
+      (tester) async {
+    final root = Directory.systemTemp.createTempSync('mapping_diagnostic_');
+    addTearDown(() => root.deleteSync(recursive: true));
+    final normal = Directory(root.path + Platform.pathSeparator +
+        'groq_lab_mapping_submit_v1');
+    final diagnostic = Directory(root.path + Platform.pathSeparator +
+        'groq_lab_mapping_submit_diagnostic_v1');
+    final normalSource = digest('existing normal source');
+    final normalBinding = digest('existing normal binding');
+    normal.createSync();
+    final normalMarker = File(normal.path + Platform.pathSeparator +
+        normalSource + '.json');
+    final normalBytes = utf8.encode(jsonEncode({
+      'schema': 'LAB_MAPPING_SUBMISSION_V1',
+      'source_sha256': normalSource,
+      'binding_sha256': normalBinding,
+      'state': 'SUBMIT_UNKNOWN',
+    }));
+    normalMarker.writeAsBytesSync(normalBytes, flush: true);
+    var calls = 0;
+    Widget page() => MaterialApp(home: Scaffold(body: SingleChildScrollView(
+      child: LabGroqAiReviewPanel(
+        staged: const [], sourceSha256: digest('unused real source'),
+        savedRawByIndex: const {}, savedRawShaByIndex: const {},
+        draftDirectory: root,
+        listModelsForTest: (_) async { calls++; return []; },
+        testModelForTest: (_, __) async { calls++; return false; },
+        reviewMappingForTest: (_, __, ___, ____) async {
+          calls++;
+          throw StateError('unexpected transport');
+        },
+      ),
+    )));
+    Future<void> tapKey(String name) async {
+      final finder = find.byKey(Key(name));
+      await tester.ensureVisible(finder);
+      await tester.tap(finder);
+      await tester.pumpAndSettle();
+    }
+    Future<void> mount() async {
+      await tester.pumpWidget(const SizedBox());
+      await tester.pumpAndSettle();
+      await tester.pumpWidget(page());
+      await tapKey('ai-review-panel');
+    }
+    String status() => tester.widget<Text>(
+        find.byKey(const Key('ai-mapping-diagnostic-status'))).data!;
+    String source(String label) => digest('LAB_MAPPING_DIAGNOSTIC_SOURCE_V1_' + label);
+    String binding(String label) => digest('LAB_MAPPING_DIAGNOSTIC_BINDING_V1_' + label);
+    File marker(String label) => File(diagnostic.path + Platform.pathSeparator +
+        source(label) + '.json');
+    Future<void> run(String label, bool allowed, String expected) async {
+      await tapKey('ai-mapping-diagnostic-' + label.toLowerCase());
+      expect(find.text('離線防重送驗證（不連線）'), findsOneWidget);
+      await tester.tap(find.text(allowed ? '明確同意' : '取消'));
+      await pumpUntilMapping(tester, () => status().startsWith(label + '：' + expected),
+          'diagnostic ' + label + ' ' + expected);
+      await tester.pumpAndSettle();
+    }
+    await mount();
+    await run('A', false, '已取消');
+    expect(diagnostic.existsSync(), isFalse);
+    await run('A', true, 'RESERVED');
+    final a = marker('A').readAsStringSync();
+    expect(jsonDecode(a), {
+      'schema': 'LAB_MAPPING_SUBMISSION_V1',
+      'source_sha256': source('A'),
+      'binding_sha256': binding('A'),
+      'state': 'SUBMIT_UNKNOWN',
+    });
+    expect(diagnostic.listSync().length, 1);
+    await run('A', true, 'HOLD');
+    expect(marker('A').readAsStringSync(), a);
+    await mount();
+    await run('A', true, 'HOLD');
+    expect(marker('A').readAsStringSync(), a);
+    expect(diagnostic.listSync().length, 1);
+    await run('B', true, 'RESERVED');
+    expect(jsonDecode(marker('B').readAsStringSync()), {
+      'schema': 'LAB_MAPPING_SUBMISSION_V1',
+      'source_sha256': source('B'),
+      'binding_sha256': binding('B'),
+      'state': 'SUBMIT_UNKNOWN',
+    });
+    expect(diagnostic.listSync().length, 2);
+    expect(marker('A').readAsStringSync(), a);
+    expect(normal.listSync().length, 1);
+    expect(normalMarker.readAsBytesSync(), normalBytes);
+    expect(calls, 0);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('v54 offline mapping validates and exports local times and Raw text',
       (tester) async {
     final sha = digest('source'), s = stages(1, 5000);

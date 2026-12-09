@@ -94,6 +94,7 @@ class _LabGroqAiReviewPanelState extends State<LabGroqAiReviewPanel> {
   LabImportedSegmentedStt? _offlineImport;
   static const _transcriptChannel = MethodChannel('groq_stt_lab/offline_audio');
   bool _transcriptOpen = false;
+  String _mappingDiagnosticStatus = '尚未執行離線防重送驗證。';
 
   void _stopTranscript() {
     if (_transcriptOpen) {
@@ -704,6 +705,44 @@ class _LabGroqAiReviewPanelState extends State<LabGroqAiReviewPanel> {
     }
   }
 
+  /// Synthetic-only diagnostic: exercise the same durable guard without
+  /// reading the current meeting, credentials, or invoking any transport.
+  Future<void> _diagnoseMappingReservation(bool useB) async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    final label = useB ? 'B' : 'A';
+    try {
+      final allowed = await _confirm('離線防重送驗證（不連線）',
+          '僅以固定合成來源 ' + label + ' 測試本機持久化防重送。'
+          '不使用會議資料、錄音、Raw 或 API Key，不呼叫 Provider。'
+          '標記將永久保留於獨立診斷目錄；不提供重設或刪除。'
+          'SUBMIT_UNKNOWN 僅為模擬保留狀態，不代表曾發出網路請求。');
+      if (!mounted) return;
+      if (!allowed) {
+        setState(() => _mappingDiagnosticStatus = label + '：已取消；未建立標記。');
+        return;
+      }
+      final root = widget.draftDirectory ?? await getApplicationSupportDirectory();
+      if (!mounted) return;
+      final source = sha256.convert(utf8.encode(
+          'LAB_MAPPING_DIAGNOSTIC_SOURCE_V1_' + label)).toString();
+      final binding = sha256.convert(utf8.encode(
+          'LAB_MAPPING_DIAGNOSTIC_BINDING_V1_' + label)).toString();
+      final guard = LabMappingSubmissionGuard(Directory(root.path +
+          Platform.pathSeparator + 'groq_lab_mapping_submit_diagnostic_v1'));
+      final reserved = await guard.reserve(source, binding);
+      if (!mounted) return;
+      setState(() => _mappingDiagnosticStatus = label + (reserved
+          ? '：RESERVED / SUBMIT_UNKNOWN；僅本機標記，未連線。'
+          : '：HOLD；已有標記或儲存異常，未連線、未重送。'));
+    } catch (_) {
+      if (mounted) setState(() => _mappingDiagnosticStatus =
+          label + '：HOLD；本機診斷未完成，未連線。');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   Future<void> _reviewMappingOnline() async {
     final selected = _model;
     final key = _key.text;
@@ -1071,6 +1110,20 @@ class _LabGroqAiReviewPanelState extends State<LabGroqAiReviewPanel> {
               ? null : _testModel,
           child: const Text('測試所選模型（少量文字請求）'),
         ),
+        const Text('離線防重送驗證（不連線）｜固定合成來源，與正式提交隔離。'),
+        OutlinedButton(
+          key: const Key('ai-mapping-diagnostic-a'),
+          onPressed: _busy ? null : () => _diagnoseMappingReservation(false),
+          child: const Text('驗證合成來源 A'),
+        ),
+        OutlinedButton(
+          key: const Key('ai-mapping-diagnostic-b'),
+          onPressed: _busy ? null : () => _diagnoseMappingReservation(true),
+          child: const Text('驗證合成來源 B'),
+        ),
+        Text(_mappingDiagnosticStatus,
+            key: const Key('ai-mapping-diagnostic-status')),
+        const Divider(),
         OutlinedButton(
           key: const Key('ai-check-whole-offline'),
           onPressed: _busy || count == 0 ? null : _checkWholeOffline,
