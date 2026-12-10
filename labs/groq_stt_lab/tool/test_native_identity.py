@@ -65,7 +65,7 @@ class LauncherIdentityTests(unittest.TestCase):
     # A Private v20 package must never launch the independent Public v22 Lab.
     def test_private_v20_native_package_rejected_for_public_v22(self):
         self.assertEqual(
-            EXPECTED_PACKAGE, "com.example.meeting_recorder.public_lab_v56.groq_stt_lab"
+            EXPECTED_PACKAGE, "com.example.meeting_recorder.public_lab_v57.groq_stt_lab"
         )
         native = (self.android / "app/src/main/kotlin"
                   / Path(*EXPECTED_PACKAGE.split(".")) / "MainActivity.kt")
@@ -77,6 +77,17 @@ class LauncherIdentityTests(unittest.TestCase):
         with self.assertRaisesRegex(
             ValueError, "LAB_NATIVE_PACKAGE_MISMATCH_MAINACTIVITY"
         ):
+            assert_launcher_identity(self.android)
+
+    def test_previous_public_v56_native_package_fails_closed(self):
+        native = (self.android / "app/src/main/kotlin"
+                  / Path(*EXPECTED_PACKAGE.split(".")) / "MainActivity.kt")
+        native.write_text(
+            "package com.example.meeting_recorder.public_lab_v56.groq_stt_lab\n"
+            "class MainActivity : FlutterActivity() {}\n",
+            encoding="utf-8",
+        )
+        with self.assertRaisesRegex(ValueError, "LAB_NATIVE_PACKAGE_MISMATCH_MAINACTIVITY"):
             assert_launcher_identity(self.android)
 
     def test_gate_d_capture_stale_package_fails_closed(self):
