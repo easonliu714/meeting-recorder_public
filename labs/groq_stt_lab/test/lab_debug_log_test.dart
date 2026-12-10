@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -149,6 +150,42 @@ void main() {
     expect(bad,isNot(contains('LAB_D_LONG_HISTORICAL_READBACK')));
   });
 
+  test('checksum rejects valid-shaped changed summary and legacy evidence without rewriting either',() async {
+    final dir=await Directory.systemTemp.createTemp('lab_d_summary_integrity_');
+    addTearDown(()=>dir.delete(recursive:true));
+    final writer=LabDebugJournal(supportDirectory:() async=>dir);
+    const stamp='2026-12-01T00:00:00.000Z';
+    await writer.recordDReadback(_readback(),observedAt:stamp);
+    final file=File('${dir.path}/gate_d_readback_v1.json');
+    final original=await file.readAsString();
+    final reopened=LabDebugJournal(supportDirectory:() async=>dir);
+    final clean=await reopened.exportSnapshot();
+    expect(clean,contains('gate_d_readback_history=HISTORICAL_NOT_REVALIDATED'));
+    expect(clean,contains('cross_hour_hardware_observed=false'));
+    final envelope=jsonDecode(original) as Map<String,dynamic>;
+    final body=envelope['body'] as String;
+    final changed=body.replaceFirst('"cross_hour_hardware_observed":false',
+        '"cross_hour_hardware_observed":true');
+    expect(changed,isNot(body));
+    final tampered=jsonEncode({...envelope,'body':changed});
+    await file.writeAsString(tampered);
+    final held=await reopened.exportSnapshot();
+    expect(held,contains('gate_d_readback_history=HOLD_NOT_VERIFIED'));
+    expect(held,isNot(contains('LAB_D_LONG_HISTORICAL_READBACK')));
+    expect(await file.readAsString(),tampered);
+    final legacy=jsonEncode({...(jsonDecode(body) as Map<String,dynamic>),'schema':1});
+    await file.writeAsString(legacy);
+    expect(await reopened.exportSnapshot(),contains('gate_d_readback_history=HOLD_NOT_VERIFIED'));
+    expect(await file.readAsString(),legacy);
+    // Only a fresh explicit verified readback may replace historical evidence.
+    await writer.recordDReadback(_readback(),observedAt:stamp);
+    expect(await file.readAsString(),original);
+    expect(await reopened.exportSnapshot(),clean);
+    await expectLater(writer.recordDReadback(_readback(),observedAt:'2026-12-01T00:00:00'),
+        throwsStateError);
+    expect(await file.readAsString(),original);
+  });
+
   test('interrupted tail summary preserves only counts and explicitly uncommitted status',() async {
     final dir=await Directory.systemTemp.createTemp('lab_d_tail_log_');
     addTearDown(()=>dir.delete(recursive:true));
@@ -181,7 +218,7 @@ void main() {
   });
 
   test('exported filename is derived from actual APK identity', () {
-    expect(LabBuildInfo.exportNameStem, 'groq_lab_v0_4_52_build57');
+    expect(LabBuildInfo.exportNameStem, 'groq_lab_v0_4_53_build58');
   });
 
   test('exported diagnostic is versioned, bounded and never includes paths', () {
@@ -191,9 +228,9 @@ void main() {
     journal.record('SOURCE_PROBE_HOLD',
         {'code': 'LAB_AUDIO_UNSUPPORTED_CODEC', 'token': 'Bearer secret'});
     final text = journal.snapshot();
-    expect(text, contains('build_version=0.4.52+57'));
+    expect(text, contains('build_version=0.4.53+58'));
     expect(text, contains('source_commit='));
-    expect(text, contains('app_id=com.example.meeting_recorder.public_lab_v57.groq_stt_lab'));
+    expect(text, contains('app_id=com.example.meeting_recorder.public_lab_v58.groq_stt_lab'));
     expect(text, contains('SOURCE_PROBE_OK'));
     expect(text, contains('code=LAB_AUDIO_UNSUPPORTED_CODEC'));
     expect(text, contains('path=REDACTED'));

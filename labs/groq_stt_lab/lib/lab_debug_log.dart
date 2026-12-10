@@ -9,9 +9,9 @@ import 'package:share_plus/share_plus.dart';
 /// Stable build identity shown to Owner and embedded in every exported log.
 final class LabBuildInfo {
   const LabBuildInfo._();
-  static const versionName = '0.4.52';
-  static const versionCode = 57;
-  static const applicationId = 'com.example.meeting_recorder.public_lab_v57.groq_stt_lab';
+  static const versionName = '0.4.53';
+  static const versionCode = 58;
+  static const applicationId = 'com.example.meeting_recorder.public_lab_v58.groq_stt_lab';
   static const sourceSha = String.fromEnvironment('LAB_BUILD_SHA', defaultValue: 'UNPINNED_LOCAL');
   static String get exportNameStem =>
       'groq_lab_v' + versionName.replaceAll('.', '_') +
@@ -98,13 +98,27 @@ final class LabDebugJournal {
     final temp=await root.createTemp('gate_d_readback_write_');
     try{
       final draft=File('${temp.path}${Platform.pathSeparator}evidence.json');
-      final payload=jsonEncode({
-        'schema':1,'build':LabBuildInfo.display,
+      // Bind the complete summary to its checksum before publication. A
+      // valid-looking but changed count or flag must not become evidence.
+      final stamp=observedAt??DateTime.now().toUtc().toIso8601String();
+      final parsed=DateTime.parse(stamp);
+      if(!parsed.isUtc||parsed.toIso8601String()!=stamp)
+        throw StateError('LAB_D_LOG_EVIDENCE_HOLD');
+      final body=jsonEncode({
+        'schema':2,'build':LabBuildInfo.display,
         'source_commit':LabBuildInfo.sourceSha,
-        'observed_at':observedAt??DateTime.now().toUtc().toIso8601String(),
+        'observed_at':stamp,
         'data':checked,
       });
+      final payload=jsonEncode({
+        'body':body,'sha256':sha256.convert(utf8.encode(body)).toString(),
+      });
+      final targetType=await FileSystemEntity.type(target.path,followLinks:false);
+      if(targetType!=FileSystemEntityType.notFound&&targetType!=FileSystemEntityType.file)
+        throw StateError('LAB_D_LOG_WRITE_HOLD');
       await draft.writeAsString(payload,encoding:utf8,flush:true);
+      if(await draft.readAsString(encoding:utf8)!=payload)
+        throw StateError('LAB_D_LOG_WRITE_HOLD');
       await draft.rename(target.path);
       if(await target.readAsString(encoding:utf8)!=payload)throw StateError('LAB_D_LOG_WRITE_HOLD');
     }finally{
@@ -122,8 +136,15 @@ final class LabDebugJournal {
       final type=await FileSystemEntity.type(file.path,followLinks:false);
       if(type==FileSystemEntityType.notFound)return ['gate_d_readback_history=ABSENT_NOT_VERIFIED'];
       if(type!=FileSystemEntityType.file||await file.length()>8192)throw StateError('LAB_D_LOG_EVIDENCE_HOLD');
-      final raw=jsonDecode(await file.readAsString(encoding:utf8));
-      if(raw is! Map<String,dynamic>||raw.length!=5||raw['schema']!=1||
+      final envelope=jsonDecode(await file.readAsString(encoding:utf8));
+      // Legacy/unchecksummed or damaged summaries remain on disk but are
+      // never exported as verified historical observations.
+      if(envelope is! Map<String,dynamic>||envelope.length!=2||
+         envelope['body'] is! String||
+         envelope['sha256']!=sha256.convert(utf8.encode(envelope['body'] as String)).toString())
+        throw StateError('LAB_D_LOG_EVIDENCE_HOLD');
+      final raw=jsonDecode(envelope['body'] as String);
+      if(raw is! Map<String,dynamic>||raw.length!=5||raw['schema']!=2||
          raw['build']!=LabBuildInfo.display||raw['source_commit']!=LabBuildInfo.sourceSha||
          raw['observed_at'] is! String||raw['data'] is! Map<String,dynamic>){
         throw StateError('LAB_D_LOG_EVIDENCE_HOLD');
